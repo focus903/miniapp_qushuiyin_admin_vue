@@ -101,6 +101,8 @@ const page = ref(1);
 const size = ref(20);
 const rows = ref<Row[]>([]);
 const total = ref(0);
+const paidCount = ref(0);
+const paidAmount = ref(0);
 const busy = ref(false);
 const error = ref('');
 const dates = ref<[Date, Date] | null>(null);
@@ -657,6 +659,8 @@ const labels: Record<string, string> = {
   reserved_ms: '冻结时长（毫秒）',
   order_type: '订单类型',
   amount_fen: '金额（元）',
+  wx_order_id: '商户单号',
+  refund_fen: '累计退款（元）',
   paid_at: '支付时间',
   admin_username: '操作管理员账号',
   admin_id: '管理员编号',
@@ -750,6 +754,8 @@ const columnMap: Record<string, string[]> = {
     'order_type',
     'status',
     'amount_fen',
+    'wx_order_id',
+    'refund_fen',
     'points',
     'created',
   ],
@@ -811,8 +817,20 @@ const taskColumnWidths: Record<string, number> = {
   error: 180,
   created: 140,
 };
+const orderColumnWidths: Record<string, number> = {
+  openid: 160,
+  nickname: 90,
+  order_type: 96,
+  status: 110,
+  amount_fen: 80,
+  wx_order_id: 200,
+  refund_fen: 108,
+  points: 150,
+  created: 160,
+};
 function columnWidth(key: string): number | undefined {
   if (kind.value === 'parses') return parseColumnWidths[key];
+  if (kind.value === 'orders') return orderColumnWidths[key];
   if (task.value) return taskColumnWidths[key];
   return undefined;
 }
@@ -974,8 +992,8 @@ function show(key: string, value: unknown, row: Row = {}): string {
       '未记录'
     );
   }
-  if (key === 'amount_fen') {
-    if (value === null || value === undefined || value === '') return '—';
+  if (key === 'amount_fen' || key === 'refund_fen') {
+    if (value === null || value === undefined || value === '') return key === 'refund_fen' ? '0.00' : '—';
     const fen = Number(value);
     return Number.isFinite(fen) ? (fen / 100).toFixed(2) : '—';
   }
@@ -1173,6 +1191,8 @@ async function load() {
       if (version !== loadVersion) return;
       rows.value = data.items;
       total.value = data.total;
+      paidCount.value = Number(data.paid_count || 0);
+      paidAmount.value = Number(data.paid_amount_fen || 0) / 100;
     }
   } catch (caughtError) {
     if (version === loadVersion)
@@ -1228,6 +1248,40 @@ async function removeOrders(ids: string[]) {
     await load();
   } finally {
     orderDeleteBusy.value = false;
+  }
+}
+
+// —— 充值订单：微信虚拟支付全额退款 ——
+const refundBusy = ref(false);
+const canRefundOrder = computed(
+  () => kind.value === 'orders' && access.accessCodes.includes('orders:read'),
+);
+/** 只有已支付且有微信订单号的订单可以退款。 */
+function orderRefundable(row: Row): boolean {
+  return String(row.status || '') === 'paid' && !!row.wx_order_id;
+}
+async function refundOrder(row: Row) {
+  if (!canRefundOrder.value || refundBusy.value || !orderRefundable(row)) return;
+  const amount = ((Number(row.amount_fen) || 0) / 100).toFixed(2);
+  try {
+    await ElMessageBox.confirm(
+      `确认对订单 ${String(row.id)} 发起全额退款？退款金额 ¥${amount}。微信处理完成后会自动更新订单状态并撤回对应积分。`,
+      '确认退款',
+      { type: 'warning', confirmButtonText: '确认退款', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  refundBusy.value = true;
+  try {
+    const result = await requestClient.post<{ message: string }>(
+      '/operations/orders/refund',
+      { id: String(row.id), confirm: true, reason: '3' },
+    );
+    ElMessage.success(result.message || '退款已发起');
+    await load();
+  } finally {
+    refundBusy.value = false;
   }
 }
 
@@ -2283,6 +2337,9 @@ watch(
             保存
           </ElButton>
         </span>
+        <span v-if="kind === 'orders'" class="order-paid-stats">
+          支付成功 {{ paidCount }} 笔，金额 ¥{{ paidAmount.toFixed(2) }}
+        </span>
       </div>
       <ElButton
         v-if="canDeleteBusiness"
@@ -2298,6 +2355,10 @@ watch(
         :data="rows"
         :row-key="
           (row: Row) => String(row.id || row.resource_key || row.openid)
+        "
+        :row-class-name="
+          ({ row }: { row: Row }) =>
+            kind === 'orders' && row.status === 'paid' ? 'order-paid-row' : ''
         "
         stripe
         border
@@ -2344,11 +2405,13 @@ watch(
           :key="key"
           :label="labels[key]"
           :width="
-            columnWidth(key)
-              ? columnWidth(key)
-              : key === 'ledger_user_info'
-                ? 340
-                : undefined
+            kind === 'orders' || task
+              ? undefined
+              : columnWidth(key)
+                ? columnWidth(key)
+                : key === 'ledger_user_info'
+                  ? 340
+                  : undefined
           "
           :min-width="
             columnWidth(key)
@@ -2528,6 +2591,19 @@ watch(
               :type="
                 kind === 'parses' && key === 'status'
                   ? parseStatusType(s.row)
+                  : kind === 'orders' && key === 'status'
+                    ? ({
+                        paid: 'success',
+                        refunded: 'info',
+                        refund_review: 'warning',
+                        closed: 'info',
+                        pending: 'warning',
+                      } as Record<string, string>)[String(s.row.status)] || undefined
+                    : undefined
+              "
+              :effect="
+                kind === 'orders' && key === 'status' && s.row.status === 'paid'
+                  ? 'dark'
                   : undefined
               "
               :size="kind === 'parses' ? 'small' : undefined"
@@ -2662,6 +2738,10 @@ watch(
               v-else-if="key === 'openid'"
               :value="s.row.openid"
               label="复制用户 OpenId"
+            /><CopyValue
+              v-else-if="key === 'wx_order_id'"
+              :value="s.row.wx_order_id"
+              label="复制商户单号"
             /><span
               v-else
               :class="
@@ -2678,14 +2758,17 @@ watch(
 </ElTableColumn><ElTableColumn
           label="操作"
           fixed="right"
+          :class-name="kind === 'orders' ? 'order-actions-column' : undefined"
           :width="
             kind === 'users'
               ? 270
               : task
                 ? 260
-                : kind === 'parses' && trashed
-                  ? 240
-                  : 180
+                : kind === 'orders'
+                  ? 150
+                  : kind === 'parses' && trashed
+                    ? 240
+                    : 180
           "
         >
           <template #default="s">
@@ -2699,6 +2782,14 @@ watch(
               @click="removeOrders([String(s.row.id)])"
             >
               删除
+</ElButton><ElButton
+              v-if="canRefundOrder && orderRefundable(s.row)"
+              link
+              type="warning"
+              :disabled="busy || refundBusy"
+              @click="refundOrder(s.row)"
+            >
+              退款
 </ElButton><ElButton
               v-if="canDeleteBusiness"
               link
@@ -3702,6 +3793,23 @@ watch(
 </template>
 
 <style scoped>
+:deep(.order-paid-row > td.el-table__cell) {
+  background-color: var(--el-color-success-light-9);
+}
+
+.order-paid-stats {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-color-success);
+}
+
+:deep(.order-actions-column .cell) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 4px;
+}
+
 .user-parse-link {
   text-underline-offset: 3px;
 }
