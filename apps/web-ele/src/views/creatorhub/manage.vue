@@ -22,7 +22,18 @@ const packageOrderOpen=ref(false);
 const detail = ref<Row>();
 const switching = ref(new Set<string>());
 const isSwitch = (key: string) => ['enabled', 'unlimited'].includes(key);
-const fields: Record<string,string> = {weight:'权重',feature:'功能',name:'名称',unit:'计费单位',unit_size:'每单位用量',points:'积分',fullscreen_points:'全屏积分',enabled:'启用状态',code:'英文标识',daily_limit:'每天最多领取次数',price_fen:'价格（元）',wx_product_id:'微信道具 ID',base_points:'基础积分',bonus_points:'赠送积分',days:'有效天数',plan_code:'会员套餐',unlimited:'不限次数',daily_count:'每日免费次数',single_seconds:'单次最长秒数',daily_seconds:'每日总秒数',admin_username:'操作管理员账号',admin_id:'管理员ID',action:'操作',target_label:'操作对象',target_description:'操作说明',target:'原始目标标识',detail:'操作详情',created:'时间'};
+const fields: Record<string,string> = {weight:'权重',feature:'功能',name:'名称',unit:'计费单位',unit_size:'每单位用量',points:'积分',fullscreen_points:'全屏积分',enabled:'启用状态',code:'英文标识',daily_limit:'次数/名额',price_fen:'价格（元）',wx_product_id:'微信道具 ID',base_points:'基础积分',bonus_points:'赠送积分',days:'有效天数',plan_code:'会员套餐',unlimited:'不限次数',daily_count:'每日免费次数',single_seconds:'单次最长秒数',daily_seconds:'每日总秒数',admin_username:'操作管理员账号',admin_id:'管理员ID',action:'操作',target_label:'操作对象',target_description:'操作说明',target:'原始目标标识',detail:'操作详情',created:'时间'};
+// 积分奖励的该字段按类型语义不同：签到/广告按自然日，邀请是累计名额，完善头像昵称是一次性。
+// 列表表头用通用名「次数/名额」，单元格与编辑弹窗按 code 分别说明。
+function fieldLabel(key: string): string {
+ if (resource.value==='point-rewards' && key==='daily_limit') {
+  const code=String(keys.value.code||'');
+  if (code==='invite') return '奖励名额（前 N 位好友）';
+  if (code==='profile') return '领取次数（一次性，填 1）';
+  if (code==='new_user') return '不适用（首次注册发一次）';
+ }
+ return fields[key] || key;
+}
 const schemas: Record<string,string[]> = {
  'feature-billing':['feature','name','unit','unit_size','points','weight','enabled'],
  'point-rewards':['code','points','daily_limit','weight','enabled'],
@@ -34,7 +45,7 @@ const schemas: Record<string,string[]> = {
 const columns = computed(() => schemas[resource.value] || []);
 const hints: Record<string,string> = {
  'feature-billing':'常规功能按计费单位向上取整。视频笔记的时长费用按秒折算并向上取整到积分，最低收取一个单位的积分。关闭计费后该功能免费。',
- 'point-rewards':'权重越大越靠前，相同权重按英文标识排序。新人注册奖励首次注册发放一次（含开发登录），不受每日次数影响；关闭期间注册及老用户不补发。签到按北京时间自然日领取；每日次数为 0 时不能领取。激励广告需接入可信的广告验证服务后才可用。',
+ 'point-rewards':'权重越大越靠前，相同权重按英文标识排序。新人注册奖励首次注册发放一次（含开发登录），不受次数影响；关闭期间注册及老用户不补发。签到按北京时间自然日领取，次数为每天最多领取次数（0 时不能领取）。激励广告按 completed 回调发放，次数为每天最多领取次数，同时受代码上限约束。完善头像昵称奖励为一次性：每个用户补齐头像和昵称后仅发放一次，老用户不补发，此处填 1 即可，不按自然日重置。邀请好友奖励在新用户通过分享链接或小程序码注册时发给邀请人，此处为累计奖励名额（最多前 N 位好友可得奖，不按自然日重置），并非每日次数；邀请人与被邀请人均需开启对应配置。',
  'point-packages':'支持拖动排序，权重越大越靠前；相同权重按英文标识排序。基础积分与赠送积分合计发放。微信道具 ID 和价格须与微信对应环境的道具配置一致；道具 ID 留空禁止在线支付。',
  'membership-plans':'有效天数 0 表示永久有效，正数按 24 小时计算；禁用套餐后停止新开通，已有会员保留至到期。微信道具 ID 和价格须与微信对应环境的道具配置一致；道具 ID 留空禁止在线支付。',
  'membership-entitlements':'不限次数只放开次数限制，时长限制仍生效。每日免费次数 0 表示没有免费次数；时长 0 表示不限。',
@@ -90,7 +101,14 @@ function display(row:Row,key:string) {
  if(key==='wx_product_id') return value || '未配置（禁止在线支付）';
  if(key==='price_fen') return (Number(value)/100).toFixed(2);
  if(key==='created') return value?new Date(Number(value)*1000).toLocaleString('zh-CN',{hour12:false}):'—';
- if(key==='code' && resource.value==='point-rewards') return value==='new_user'?'新人注册奖励':value==='signin'?'签到奖励':value==='ad'?'激励广告奖励':value;
+ if(key==='code' && resource.value==='point-rewards') return value==='new_user'?'新人注册奖励':value==='signin'?'签到奖励':value==='ad'?'激励广告奖励':value==='profile'?'完善头像昵称奖励':value==='invite'?'邀请好友奖励':value;
+ if(key==='daily_limit' && resource.value==='point-rewards') {
+  const code=String(row.code||'');const num=Number(value)||0;
+  if(code==='invite') return `前 ${num} 位好友（累计，不按天重置）`;
+  if(code==='profile') return '一次性（填 1 即可）';
+  if(code==='new_user') return '不适用（首次注册发一次）';
+  return `每天最多 ${num} 次`;
+ }
  if(key==='feature') return featureLabel(value,row.name||features.value.find(item=>item.feature===value)?.name);
  if(resource.value==='feature-billing'&&key==='points') {
   const fullscreen = FULLSCREEN_BILLING[String(row.feature)];
@@ -210,13 +228,15 @@ watch(resource,()=>{packageOrderOpen.value=false;entitlementOpen.value=false;pag
        <ElInputNumber :model-value="Number(form.fullscreen_points)" :min="0" :max="1000000000" :precision="0" @update:model-value="v=>form.fullscreen_points=v||0"/>
       </ElFormItem>
      </div>
-     <ElFormItem v-else-if="key!=='fullscreen_points'" :label="fields[key] || key">
-      <ElSwitch v-if="isSwitch(key)" :model-value="Number(value)" :active-value="1" :inactive-value="0" :active-text="key==='unlimited'?'不限次数':'启用'" :inactive-text="key==='unlimited'?'有限次数':'禁用'" :aria-label="fields[key]" @update:model-value="v=>form[key]=Number(v)"/>
+     <ElFormItem v-else-if="key!=='fullscreen_points'" :label="fieldLabel(key)">
+      <ElSwitch v-if="isSwitch(key)" :model-value="Number(value)" :active-value="1" :inactive-value="0" :active-text="key==='unlimited'?'不限次数':'启用'" :inactive-text="key==='unlimited'?'有限次数':'禁用'" :aria-label="fieldLabel(key)" @update:model-value="v=>form[key]=Number(v)"/>
       <ElInputNumber v-else-if="key==='price_fen'" :model-value="Number(value)/100" :min="0" :max="10000000" :precision="2" @update:model-value="v=>form[key]=Math.round((v||0)*100)"/>
       <ElInput v-else-if="key==='wx_product_id'" :model-value="String(value)" maxlength="128" placeholder="微信对应环境道具 ID，留空禁止在线支付" @update:model-value="v=>form[key]=v"/>
       <ElInputNumber v-else-if="typeof value==='number'" :model-value="Number(value)" :min="key==='unit_size'?1:0" :max="1000000000" :precision="0" :disabled="(key==='daily_count' && Number(form.unlimited)===1) || (['single_seconds','daily_seconds'].includes(key) && !secondsAllowed)" @update:model-value="v=>form[key]=v||0"/>
       <ElSelect v-else-if="key==='unit'" :model-value="String(value)" @update:model-value="v=>form[key]=v"><ElOption v-for="unit in allowedUnits" :key="unit" :label="unitLabels[unit]" :value="unit"/></ElSelect>
       <ElInput v-else :model-value="String(value)" maxlength="100" @update:model-value="v=>form[key]=v"/>
+      <div v-if="key==='daily_limit' && resource==='point-rewards' && String(keys.code||'')==='profile'" class="w-full text-xs text-gray-500">一次性奖励：每个用户补齐头像和昵称后仅发放一次，老用户不补发；此处填 1 即可，不按自然日重置。</div>
+      <div v-if="key==='daily_limit' && resource==='point-rewards' && String(keys.code||'')==='invite'" class="w-full text-xs text-gray-500">累计奖励名额：最多前 N 位新用户可为邀请人带来奖励，不按自然日重置；此处填的是名额上限，不是每日次数。</div>
       <div v-if="key==='daily_count'" class="w-full text-xs text-gray-500">有限次数时，0 表示没有免费次数；打开“不限次数”后不使用此值。</div>
       <div v-if="key==='wx_product_id'" class="w-full text-xs text-gray-500">道具 ID 与价格须和微信对应环境配置一致；留空禁止在线支付。此字段与英文标识独立，不修改原套餐标识。</div>
       <div v-if="key==='price_fen'" class="w-full text-xs text-gray-500">输入单位为元，保存为整数分：1.99 元保存为 199 分，支付不再换算。</div>

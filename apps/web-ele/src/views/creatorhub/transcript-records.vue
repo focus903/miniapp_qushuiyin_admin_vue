@@ -9,7 +9,14 @@ import {
   watch,
 } from 'vue';
 
+import { useRoute } from 'vue-router';
+
 import { usePersistedTab } from '#/utils/persisted-tab';
+import {
+  clearListFilterState,
+  loadListFilterState,
+  saveListFilterState,
+} from '#/utils/list-filter-state';
 
 import { Page } from '@vben/common-ui';
 import { useAccessStore } from '@vben/stores';
@@ -58,6 +65,7 @@ type Row = {
 type Result = { items: Row[]; total: number };
 const access = useAccessStore();
 const allowed = computed(() => access.accessCodes.includes('transcripts:read'));
+const route = useRoute();
 const kind = usePersistedTab('transcript-records', 'transcripts');
 const page = ref(1);
 const size = ref(20);
@@ -70,6 +78,104 @@ const source = ref('');
 const status = ref('');
 const platform = ref('');
 const dates = ref<[Date, Date] | null>(null);
+type TranscriptListState = {
+  openid: string;
+  source: string;
+  platform: string;
+  status: string;
+  dates: [Date, Date] | null;
+  page: number;
+};
+function transcriptStateKey(name: string) {
+  return `transcript-records:${name}`;
+}
+function transcriptDateRange(value: unknown): [Date, Date] | null {
+  return Array.isArray(value) &&
+    value.length === 2 &&
+    value[0] instanceof Date &&
+    value[1] instanceof Date
+    ? [new Date(value[0].getTime()), new Date(value[1].getTime())]
+    : null;
+}
+function captureTranscriptState(name = kind.value) {
+  saveListFilterState(transcriptStateKey(name), {
+    openid: openid.value,
+    source: source.value,
+    platform: platform.value,
+    status: status.value,
+    dates: dates.value,
+    page: page.value,
+  });
+}
+function restoreTranscriptState(name = kind.value) {
+  const saved = loadListFilterState<TranscriptListState>(
+    transcriptStateKey(name),
+  );
+  openid.value = saved?.openid ?? '';
+  source.value = saved?.source ?? '';
+  platform.value = saved?.platform ?? '';
+  status.value = saved?.status ?? '';
+  dates.value = transcriptDateRange(saved?.dates);
+  page.value = saved?.page ?? 1;
+}
+/** 从用户列表「功能统计」跳转过来时，URL 查询参数优先于已保存状态。 */
+function applyStatsRouteQuery() {
+  const fromStats =
+    typeof route.query.openid === 'string' ||
+    typeof route.query.source === 'string';
+  if (!fromStats) return;
+  if (typeof route.query.openid === 'string')
+    openid.value = route.query.openid;
+  const sourceQuery = route.query.source;
+  if (
+    typeof sourceQuery === 'string' &&
+    ['url', 'upload'].includes(sourceQuery)
+  )
+    source.value = sourceQuery;
+  applyStatsDateRange();
+}
+/** 功能统计跳转带来的时间范围写入列表日期筛选。 */
+function applyStatsDateRange() {
+  const start = Number(route.query.start);
+  const end = Number(route.query.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+  if (!start && !end) {
+    dates.value = null;
+    return;
+  }
+  dates.value = [
+    new Date((start || 0) * 1000),
+    new Date((end || Math.floor(Date.now() / 1000)) * 1000),
+  ];
+}
+function statsSourceQuery(): string {
+  const sourceQuery = route.query.source;
+  return typeof sourceQuery === 'string' &&
+    ['url', 'upload'].includes(sourceQuery)
+    ? sourceQuery
+    : '';
+}
+/** 跳转进入或 URL 查询变化时：必要时切到「提取结果」tab，应用筛选并刷新。 */
+function loadFromRoute() {
+  const sourceQuery = statsSourceQuery();
+  if (sourceQuery && kind.value !== 'transcripts') {
+    // watch(kind) 会负责 restore + apply + load。
+    kind.value = 'transcripts';
+    return;
+  }
+  restoreTranscriptState();
+  applyStatsRouteQuery();
+  void load();
+}
+function resetTranscriptFilters() {
+  clearListFilterState(transcriptStateKey(kind.value));
+  openid.value = '';
+  source.value = '';
+  platform.value = '';
+  status.value = '';
+  dates.value = null;
+  search();
+}
 const detail = ref<null | Row>(null);
 const detailBusy = ref(false);
 const detailError = ref('');
@@ -206,11 +312,17 @@ function clearDetail() {
 watch(dialog, (value) => {
   if (!value) clearDetail();
 });
-watch(kind, () => {
-  status.value = '';
+watch(kind, (value, previous) => {
+  if (previous) captureTranscriptState(previous);
+  restoreTranscriptState(value);
+  applyStatsRouteQuery();
   clearDetail();
-  search();
+  void load();
 });
+watch(
+  () => [route.query.openid, route.query.source, route.query.start, route.query.end],
+  () => loadFromRoute(),
+);
 watch(allowed, (value) => {
   if (value) void load();
   else {
@@ -222,6 +334,7 @@ watch(allowed, (value) => {
   }
 });
 function stop() {
+  captureTranscriptState();
   active = false;
   listVersion++;
   busy.value = false;
@@ -229,7 +342,18 @@ function stop() {
   clearDetail();
   deletion.reset();
 }
-onMounted(() => void load());
+onMounted(() => {
+  if (
+    typeof route.query.openid === 'string' ||
+    statsSourceQuery() ||
+    typeof route.query.start === 'string'
+  )
+    loadFromRoute();
+  else {
+    restoreTranscriptState();
+    void load();
+  }
+});
 onDeactivated(stop);
 onUnmounted(stop);
 onActivated(() => {
@@ -317,6 +441,7 @@ onActivated(() => {
           end-placeholder="创建结束时间"
         />
         <ElButton type="primary" :loading="busy" @click="search">查询</ElButton>
+        <ElButton :loading="busy" @click="resetTranscriptFilters">重置</ElButton>
         <ElButton
           v-if="canDelete"
           type="danger"

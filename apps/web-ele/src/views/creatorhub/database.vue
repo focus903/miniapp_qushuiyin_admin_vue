@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
 
 import { usePersistedTab } from '#/utils/persisted-tab';
 import { useAccessStore } from '@vben/stores';
@@ -48,6 +48,7 @@ const tab = usePersistedTab('database', 'backups');
 const page = ref(1);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
+let active = true;
 const rows = computed(() => state.value.items.filter((row) =>
   tab.value === 'backups' ? ['manual', 'before_import'].includes(row.kind) : !['manual', 'before_import'].includes(row.kind)));
 const visibleRows = computed(() => rows.value.slice((page.value - 1) * 15, page.value * 15));
@@ -65,7 +66,7 @@ async function load() {
     if (page.value > Math.max(1, Math.ceil(rows.value.length / 15))) page.value = 1;
   } finally {
     loading.value = false;
-    if (!disposed) timer = setTimeout(() => void load().catch(() => {}), state.value.busy ? 2000 : 10000);
+    if (!disposed && active) timer = setTimeout(() => void load().catch(() => {}), state.value.busy ? 2000 : 10000);
   }
 }
 function cloudCode() {
@@ -152,7 +153,13 @@ async function resume() {
 onMounted(async () => {
   await Promise.allSettled([load(), requestClient.get<{ code: string; name: string }[]>('/database/buckets').then((result) => { buckets.value = result; })]);
 });
-onBeforeUnmount(() => { disposed = true; clearTimeout(timer); });
+onActivated(() => {
+  if (disposed || active) return;
+  active = true;
+  void load().catch(() => {});
+});
+onDeactivated(() => { active = false; clearTimeout(timer); });
+onBeforeUnmount(() => { disposed = true; active = false; clearTimeout(timer); });
 </script>
 
 <template>

@@ -27,6 +27,11 @@ import { requestClient } from '#/api/request';
 import CopyValue from '#/components/copy-value.vue';
 import { ACCOUNT_TYPES } from '#/utils/account-type';
 import { useBusinessRecordDeletion } from '#/utils/business-record-deletion';
+import {
+  clearListFilterState,
+  loadListFilterState,
+  saveListFilterState,
+} from '#/utils/list-filter-state';
 interface ImageRecord {
   id: string;
   openid: string;
@@ -89,6 +94,8 @@ const kind = ref(routeKind.value);
 const status = ref('');
 const openid = ref('');
 const development = ref('');
+/** 功能统计跳转带来的时间范围（Unix 秒），本页无日期控件，仅由 URL 驱动。 */
+const statDateRange = ref<[number, number] | null>(null);
 const busy = ref(false);
 const error = ref('');
 const dialog = ref(false);
@@ -100,6 +107,49 @@ const resultFailed = ref(false);
 let generation = 0;
 let previewGeneration = 0;
 let active = true;
+type ImageListState = {
+  status: string;
+  openid: string;
+  development: string;
+  page: number;
+};
+function imageStateKey(name: string) {
+  return `image-records:${name}`;
+}
+function captureImageState(name = kind.value) {
+  saveListFilterState(imageStateKey(name), {
+    status: status.value,
+    openid: openid.value,
+    development: development.value,
+    page: page.value,
+  });
+}
+function restoreImageState(name = kind.value) {
+  const saved = loadListFilterState<ImageListState>(imageStateKey(name));
+  status.value = saved?.status ?? '';
+  openid.value = saved?.openid ?? '';
+  development.value = saved?.development ?? '';
+  page.value = saved?.page ?? 1;
+}
+/** 从用户列表「功能统计」跳转过来时，URL 的 openid/时间范围优先于已保存状态。 */
+function applyStatsRouteQuery() {
+  if (typeof route.query.openid === 'string')
+    openid.value = route.query.openid;
+  const start = Number(route.query.start);
+  const end = Number(route.query.end);
+  statDateRange.value =
+    Number.isFinite(start) && Number.isFinite(end) && (start || end)
+      ? [start, end]
+      : null;
+}
+function resetImageFilters() {
+  clearListFilterState(imageStateKey(kind.value));
+  status.value = '';
+  openid.value = '';
+  development.value = '';
+  statDateRange.value = null;
+  search();
+}
 const timeText = (value: number) =>
   value ? new Date(value * 1000).toLocaleString() : '—';
 const sizeText = (value: number) =>
@@ -121,6 +171,9 @@ async function load() {
         status: status.value || undefined,
         openid: openid.value.trim() || undefined,
         development: development.value || undefined,
+        ...(statDateRange.value
+          ? { start: statDateRange.value[0], end: statDateRange.value[1] }
+          : {}),
       },
     });
     if (current === generation) {
@@ -212,21 +265,37 @@ async function view(row: ImageRecord) {
     if (current === previewGeneration) previewBusy.value = false;
   }
 }
-watch(routeKind, (value) => {
+watch(routeKind, (value, previous) => {
+  if (previous) captureImageState(previous);
   kind.value = value;
+  restoreImageState(value);
+  applyStatsRouteQuery();
   dialog.value = false;
   closePreview();
   deletion.reset();
-  search();
+  void load();
 });
+watch(
+  () => [route.query.openid, route.query.start, route.query.end],
+  (query) => {
+    if (typeof query[0] !== 'string' && typeof query[1] !== 'string') return;
+    applyStatsRouteQuery();
+    void load();
+  },
+);
 function stop() {
+  captureImageState();
   active = false;
   generation++;
   dialog.value = false;
   closePreview();
   deletion.reset();
 }
-onMounted(() => void load());
+onMounted(() => {
+  restoreImageState();
+  applyStatsRouteQuery();
+  void load();
+});
 onBeforeUnmount(stop);
 onDeactivated(stop);
 onActivated(() => {
@@ -290,7 +359,7 @@ onActivated(() => {
         clearable
         @keyup.enter="search"
       />
-      <ElButton type="primary" :loading="busy" @click="search">查询</ElButton><ElButton :loading="busy" @click="load">刷新</ElButton>
+      <ElButton type="primary" :loading="busy" @click="search">查询</ElButton><ElButton :loading="busy" @click="resetImageFilters">重置</ElButton><ElButton :loading="busy" @click="load">刷新</ElButton>
       <ElButton
         v-if="canDelete"
         type="danger"

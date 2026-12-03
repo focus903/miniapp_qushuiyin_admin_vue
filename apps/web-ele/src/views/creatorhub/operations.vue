@@ -45,6 +45,11 @@ import {
 import { adminActionLabel } from '#/utils/admin-action';
 import { useBusinessRecordDeletion } from '#/utils/business-record-deletion';
 import { featureLabel } from '#/utils/feature-label';
+import {
+  clearListFilterState,
+  loadListFilterState,
+  saveListFilterState,
+} from '#/utils/list-filter-state';
 
 import BusinessVideoPreview from './business-video-preview.vue';
 import LoginHistoryDialog from './login-history-dialog.vue';
@@ -108,23 +113,239 @@ const error = ref('');
 const dates = ref<[Date, Date] | null>(null);
 const userCreatedDates = ref<[Date, Date] | null>(null);
 const userLoginDates = ref<[Date, Date] | null>(null);
-const filters = ref({
-  openid: '',
-  nickname: '',
-  status: '',
-  platform: '',
-  output_mode: '',
-  run_id: '',
-  resource_key: '',
-  feature: '',
-  is_valid: '',
-  development: '',
-});
+/** 功能统计默认统计范围：当天 00:00:00 ~ 23:59:59。 */
+function featureStatsTodayRange(): [Date, Date] {
+  const now = new Date();
+  return [
+    new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0),
+    new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59),
+  ];
+}
+const featureStatsDates = ref<[Date, Date] | null>(featureStatsTodayRange());
+/** 功能统计单元格的展示项，顺序与后端约定字段一致。 */
+type FeatureStatSource = 'feature_total' | 'feature_range';
+type FeatureStatKey =
+  | 'share_parse_success'
+  | 'share_parse_failed'
+  | 'transcript_url'
+  | 'transcript_upload'
+  | 'watermark'
+  | 'subtitle'
+  | 'image_repair';
+type FeatureStatRow = {
+  key: FeatureStatKey;
+  label: string;
+  failedKey?: FeatureStatKey;
+};
+const featureStatRows: FeatureStatRow[] = [
+  {
+    key: 'share_parse_success',
+    failedKey: 'share_parse_failed',
+    label: '分享链接解析次数',
+  },
+  { key: 'transcript_url', label: '链接视频文案提取次数' },
+  { key: 'transcript_upload', label: '上传视频文案提取次数' },
+  { key: 'watermark', label: '上传视频去水印次数' },
+  { key: 'subtitle', label: '上传视频去字幕次数' },
+  { key: 'image_repair', label: '图片去水印次数' },
+];
+function featureStatNumber(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+/**
+ * 读取功能统计数值；undefined / 0 / 非法值统一展示为 0。
+ * 兼容后端尚未返回嵌套对象时，用旧的成功/失败字段兜底累计列。
+ */
+function featureStatValue(
+  row: Row,
+  source: FeatureStatSource,
+  key: FeatureStatKey,
+): number {
+  const stats = row[source];
+  const nested =
+    stats && typeof stats === 'object'
+      ? (stats as Record<string, unknown>)
+      : {};
+  const value = nested[key];
+  if (value !== undefined && value !== null) return featureStatNumber(value);
+  if (source === 'feature_total' && key === 'share_parse_success')
+    return featureStatNumber(row.share_parse_success_count);
+  if (source === 'feature_total' && key === 'share_parse_failed')
+    return featureStatNumber(row.share_parse_failed_count);
+  return 0;
+}
+function defaultFilters(): Record<string, string> {
+  return {
+    openid: '',
+    nickname: '',
+    status: '',
+    platform: '',
+    output_mode: '',
+    run_id: '',
+    resource_key: '',
+    feature: '',
+    is_valid: '',
+    development: '',
+  };
+}
+const filters = ref<Record<string, string>>(defaultFilters());
+type OperationsListState = {
+  filters: Record<string, string>;
+  dates: [Date, Date] | null;
+  userCreatedDates: [Date, Date] | null;
+  userLoginDates: [Date, Date] | null;
+  featureStatsDates: [Date, Date] | null;
+  page: number;
+  trashed: boolean;
+};
+const persistedListKinds = new Set([
+  'users',
+  'orders',
+  'parses',
+  'subtitle',
+  'watermark',
+]);
+function listStateKey(name: string) {
+  return `operations:${name}`;
+}
+function toDateRange(value: unknown): [Date, Date] | null {
+  return Array.isArray(value) &&
+    value.length === 2 &&
+    value[0] instanceof Date &&
+    value[1] instanceof Date
+    ? [new Date(value[0].getTime()), new Date(value[1].getTime())]
+    : null;
+}
+function captureListState() {
+  const name = kind.value;
+  if (!persistedListKinds.has(name)) return;
+  saveListFilterState(listStateKey(name), {
+    filters: { ...filters.value },
+    dates: dates.value,
+    userCreatedDates: userCreatedDates.value,
+    userLoginDates: userLoginDates.value,
+    featureStatsDates: featureStatsDates.value,
+    page: page.value,
+    trashed: trashed.value,
+  });
+}
+function restoreListState(name: string) {
+  const saved = loadListFilterState<OperationsListState>(listStateKey(name));
+  filters.value = saved ? { ...saved.filters } : defaultFilters();
+  dates.value = toDateRange(saved?.dates);
+  userCreatedDates.value = toDateRange(saved?.userCreatedDates);
+  userLoginDates.value = toDateRange(saved?.userLoginDates);
+  featureStatsDates.value = saved
+    ? toDateRange(saved.featureStatsDates) ?? featureStatsTodayRange()
+    : featureStatsTodayRange();
+  page.value = saved?.page ?? 1;
+  trashed.value = saved?.trashed ?? false;
+}
+/** 从用户列表「功能统计」跳转过来时，URL 查询参数优先于已保存状态。 */
+function applyParseRouteQuery() {
+  if (kind.value === 'parses') {
+    if (typeof route.query.openid === 'string')
+      filters.value.openid = route.query.openid;
+    if (
+      typeof route.query.status === 'string' &&
+      ['failed', 'processing', 'success'].includes(route.query.status)
+    )
+      filters.value.status = route.query.status;
+    if (typeof route.query.resource_key === 'string')
+      filters.value.resource_key = route.query.resource_key;
+    applyStatsDateRange();
+    return;
+  }
+  // 视频去水印 / 去字幕：从功能统计跳转时带 openid 过滤。
+  if (kind.value === 'watermark' || kind.value === 'subtitle') {
+    if (typeof route.query.openid === 'string')
+      filters.value.openid = route.query.openid;
+    applyStatsDateRange();
+  }
+}
+/** 把 URL 带过来的功能统计时间范围写入列表日期筛选。 */
+function applyStatsDateRange() {
+  const start = Number(route.query.start);
+  const end = Number(route.query.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+  if (!start && !end) {
+    dates.value = null;
+    return;
+  }
+  dates.value = [
+    new Date((start || 0) * 1000),
+    new Date((end || Math.floor(Date.now() / 1000)) * 1000),
+  ];
+}
 function parseRecordsLocation(row: Row, status: 'failed' | 'success') {
   return {
     path: '/parse-records',
     query: { openid: String(row.openid || ''), status },
   };
+}
+/** 功能统计当前时间范围（Unix 秒），随跳转带到目标列表页。 */
+function featureStatRangeQuery(): { start: string; end: string } {
+  const range = featureStatsDates.value;
+  return {
+    start: range ? String(Math.floor(range[0].getTime() / 1000)) : '0',
+    end: range ? String(Math.floor(range[1].getTime() / 1000)) : '0',
+  };
+}
+/** 功能统计项对应的列表页及筛选参数（与分享链接解析跳转同理）。 */
+function featureStatLocation(
+  row: Row,
+  item: FeatureStatRow,
+  status?: 'success' | 'failed',
+) {
+  const openid = String(row.openid || '');
+  const timeRange = featureStatRangeQuery();
+  switch (item.key) {
+    case 'share_parse_success':
+      return {
+        path: '/parse-records',
+        query: { openid, status: status ?? 'success', ...timeRange },
+      };
+    case 'transcript_url':
+      return {
+        path: '/transcript-records',
+        query: { openid, source: 'url', ...timeRange },
+      };
+    case 'transcript_upload':
+      return {
+        path: '/transcript-records',
+        query: { openid, source: 'upload', ...timeRange },
+      };
+    case 'watermark':
+      return { path: '/watermark-tasks', query: { openid, ...timeRange } };
+    case 'subtitle':
+      return { path: '/video-tasks', query: { openid, ...timeRange } };
+    case 'image_repair':
+      return {
+        path: '/creatorhub/image-records',
+        query: { openid, ...timeRange },
+      };
+    default:
+      return { path: '/parse-records', query: { openid, ...timeRange } };
+  }
+}
+/** 功能统计项跳转所需的权限资源名。 */
+function featureStatPermission(item: FeatureStatRow): string {
+  switch (item.key) {
+    case 'share_parse_success':
+      return 'parses';
+    case 'transcript_url':
+    case 'transcript_upload':
+      return 'transcripts';
+    case 'watermark':
+      return 'watermark';
+    case 'subtitle':
+      return 'subtitle';
+    case 'image_repair':
+      return 'image-records';
+    default:
+      return '';
+  }
 }
 const loginHistoryOpen = ref(false);
 const loginHistoryOwner = ref('');
@@ -141,6 +362,7 @@ watch(
 );
 onDeactivated(() => {
   loginHistoryOpen.value = false;
+  captureListState();
 });
 const overview = ref<Row>({});
 const detail = ref<Row>({});
@@ -361,7 +583,10 @@ watch(kind, () => {
 onDeactivated(() => {
   parseResourcesOpen.value = false;
 });
-onUnmounted(clearParseResources);
+onUnmounted(() => {
+  captureListState();
+  clearParseResources();
+});
 const pointsBusy = ref(false);
 const pointsError = ref('');
 const pointsOpen = ref(false);
@@ -592,7 +817,8 @@ const labels: Record<string, string> = {
   updated_at: '更新时间',
   is_vip: '会员状态',
   plan_name: '会员套餐',
-  share_parse_count: '分享链接解析次数',
+  share_parse_count: '功能累计',
+  feature_stats: '功能统计',
   source_label: '积分来源',
   source_url: '完整分享链接',
   object_url: '文件地址',
@@ -685,6 +911,7 @@ const columnMap: Record<string, string[]> = {
     'user_info',
     'ip_info',
     'member_info',
+    'feature_stats',
     'share_parse_count',
     'reserved',
     'time_info',
@@ -755,6 +982,7 @@ const columnMap: Record<string, string[]> = {
     'status',
     'amount_fen',
     'wx_order_id',
+    'platform',
     'refund_fen',
     'points',
     'created',
@@ -824,6 +1052,7 @@ const orderColumnWidths: Record<string, number> = {
   status: 110,
   amount_fen: 80,
   wx_order_id: 200,
+  platform: 90,
   refund_fen: 108,
   points: 150,
   created: 160,
@@ -957,6 +1186,24 @@ function parseStatusType(
   };
   return types[String(row.status)] || 'info';
 }
+/** 用户等级（user_tier）的展示文案：normal=普通用户，premium=优质用户。 */
+function userTierLabel(value: unknown): string {
+  return String(value) === 'premium' ? '优质用户' : '普通用户';
+}
+/** 用户等级对应的标签类型：normal=info，premium=success。 */
+function userTierTagType(value: unknown): 'info' | 'success' {
+  return String(value) === 'premium' ? 'success' : 'info';
+}
+/** 用户终端平台的展示值，取值统一为小写，存量数据缺省为 android。 */
+function userPlatformLabel(value: unknown): string {
+  const platform = String(value || '').trim().toLowerCase();
+  return platform || 'android';
+}
+/** 用户备注的展示值，空值以破折号占位。 */
+function userRemarkLabel(value: unknown): string {
+  const remark = String(value || '').trim();
+  return remark || '—';
+}
 function platformTagStyle(value: unknown) {
   const platform = String(value || '')
     .trim()
@@ -998,7 +1245,15 @@ function show(key: string, value: unknown, row: Row = {}): string {
     return Number.isFinite(fen) ? (fen / 100).toFixed(2) : '—';
   }
   if (key === 'share_parse_count')
-    return `成功:${row.share_parse_success_count ?? 0} / 失败:${row.share_parse_failed_count ?? 0}`;
+    return `成功:${featureStatValue(row, 'feature_total', 'share_parse_success')} / 失败:${featureStatValue(row, 'feature_total', 'share_parse_failed')}`;
+  if (key === 'feature_stats')
+    return featureStatRows
+      .map((item) =>
+        item.failedKey
+          ? `${item.label} 成功:${featureStatValue(row, 'feature_range', item.key)} / 失败:${featureStatValue(row, 'feature_range', item.failedKey)}`
+          : `${item.label} ${featureStatValue(row, 'feature_range', item.key)}`,
+      )
+      .join('；');
   if (key === 'nickname') return value ? String(value) : '未设置';
   if (['created_at', 'updated_at'].includes(key))
     return value
@@ -1161,6 +1416,12 @@ async function load() {
               : 0,
             last_login_end: userLoginDates.value
               ? Math.floor(userLoginDates.value[1].getTime() / 1000)
+              : 0,
+            stat_start: featureStatsDates.value
+              ? Math.floor(featureStatsDates.value[0].getTime() / 1000)
+              : 0,
+            stat_end: featureStatsDates.value
+              ? Math.floor(featureStatsDates.value[1].getTime() / 1000)
               : 0,
           }
         : {
@@ -1361,21 +1622,13 @@ watch(kind, (value) => {
 });
 
 function resetFilters() {
-  filters.value = {
-    openid: '',
-    nickname: '',
-    status: '',
-    platform: '',
-    output_mode: '',
-    run_id: '',
-    resource_key: '',
-    feature: '',
-    is_valid: '',
-    development: '',
-  };
+  if (persistedListKinds.has(kind.value))
+    clearListFilterState(listStateKey(kind.value));
+  filters.value = defaultFilters();
   dates.value = null;
   userCreatedDates.value = null;
   userLoginDates.value = null;
+  featureStatsDates.value = featureStatsTodayRange();
   search();
 }
 type MediaDeleteFailure = {
@@ -1749,6 +2002,58 @@ async function grantSave() {
     saving.value = false;
   }
 }
+/** 用户信息编辑弹窗：用户等级 / 平台 / 备注 / 修改原因。 */
+const editing = ref(false);
+const editSaving = ref(false);
+const editForm = ref({
+  openid: '',
+  user_tier: 'normal',
+  platform: 'android',
+  remark: '',
+  reason: '',
+});
+function openEdit(row: Row) {
+  editForm.value = {
+    openid: String(row.openid || ''),
+    user_tier: String(row.user_tier) === 'premium' ? 'premium' : 'normal',
+    platform:
+      String(row.platform || '').trim().toLowerCase() === 'ios'
+        ? 'ios'
+        : 'android',
+    remark: String(row.remark || ''),
+    reason: '',
+  };
+  editing.value = true;
+}
+async function editSave() {
+  if (editSaving.value) return;
+  const reason = editForm.value.reason.trim();
+  if (!reason || reason.length > 200) {
+    ElMessage.warning('请填写1至200字修改原因');
+    return;
+  }
+  editSaving.value = true;
+  try {
+    await requestClient.put(
+      `/users/${encodeURIComponent(editForm.value.openid)}/profile`,
+      {
+        user_tier: editForm.value.user_tier,
+        platform: editForm.value.platform,
+        remark: editForm.value.remark,
+        reason,
+      },
+    );
+    editing.value = false;
+    ElMessage.success('用户信息已更新');
+    await load();
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : '保存失败，请刷新核对',
+    );
+  } finally {
+    editSaving.value = false;
+  }
+}
 const deducting = ref(false);
 const deductSaving = ref(false);
 const availablePoints = ref(0);
@@ -1914,6 +2219,7 @@ function toggleRecycle() {
 watch(
   resource,
   () => {
+    captureListState();
     kind.value = resource.value;
   },
   { immediate: true },
@@ -1921,42 +2227,43 @@ watch(
 function resetList() {
   loadVersion++;
   busy.value = false;
-  trashed.value = false;
   selected.value = [];
-  page.value = 1;
   rows.value = [];
   visible.value = false;
+
+  if (persistedListKinds.has(kind.value)) {
+    restoreListState(kind.value);
+    applyParseRouteQuery();
+    void load();
+    return;
+  }
+
+  page.value = 1;
+  trashed.value = false;
   userCreatedDates.value = null;
   userLoginDates.value = null;
+  featureStatsDates.value = featureStatsTodayRange();
   if (kind.value === 'parses') dates.value = null;
-  const openid =
-    kind.value === 'parses' && typeof route.query.openid === 'string'
-      ? route.query.openid
-      : '';
-  const status =
-    kind.value === 'parses' &&
-    typeof route.query.status === 'string' &&
-    ['failed', 'processing', 'success'].includes(route.query.status)
-      ? route.query.status
-      : '';
   filters.value = {
-    openid,
-    nickname: '',
-    status,
-    platform: '',
-    output_mode: '',
-    run_id: '',
+    ...defaultFilters(),
     resource_key: String(route.query.resource_key || ''),
-    feature: '',
-    is_valid: '',
-    development: '',
   };
   void load();
 }
 watch(
-  [kind, () => route.query.openid, () => route.query.status],
+  [
+    kind,
+    () => route.query.openid,
+    () => route.query.status,
+    () => route.query.start,
+    () => route.query.end,
+  ],
   ([name], [previous]) => {
-    if (name !== previous || (name === 'parses' && resource.value === 'parses'))
+    if (
+      name !== previous ||
+      (['parses', 'watermark', 'subtitle'].includes(name) &&
+        resource.value === name)
+    )
       resetList();
   },
   { immediate: true },
@@ -2112,6 +2419,13 @@ watch(
           style="flex: none; width: 300px; max-width: 100%"
           start-placeholder="登录开始时间"
           end-placeholder="登录结束时间"
+        /><AppDatePicker
+          v-model="featureStatsDates"
+          type="datetimerange"
+          format="YYYY-MM-DD HH:mm"
+          style="flex: none; width: 300px; max-width: 100%"
+          start-placeholder="统计开始时间"
+          end-placeholder="统计结束时间"
         />
       </template>
       <AppDatePicker
@@ -2426,8 +2740,8 @@ watch(
                       ? 220
                       : key === 'member_info' || key === 'time_info'
                         ? 210
-                        : key === 'share_parse_count'
-                            ? 210
+                        : ['share_parse_count', 'feature_stats'].includes(key)
+                            ? 260
                             : key === 'openid' || key === 'error'
                               ? 220
                               : 150
@@ -2439,6 +2753,8 @@ watch(
               'ip_info',
               'member_info',
               'time_info',
+              'share_parse_count',
+              'feature_stats',
             ].includes(key)
           "
         >
@@ -2451,7 +2767,13 @@ watch(
               <span class="cursor-help">{{ labels[key] }} ⓘ</span>
 </ElTooltip><ElTooltip
               v-else-if="key === 'share_parse_count'"
-              content="分别统计分享链接解析成功与失败次数，含回收站记录，不含处理中和文案提取"
+              content="各功能历史累计次数；分享链接解析分别统计成功与失败次数，含回收站记录，不含处理中和文案提取"
+              placement="top"
+            >
+              <span class="cursor-help">{{ labels[key] }} ⓘ</span>
+</ElTooltip><ElTooltip
+              v-else-if="key === 'feature_stats'"
+              content="按所选统计时间范围统计，默认今日"
               placement="top"
             >
               <span class="cursor-help">{{ labels[key] }} ⓘ</span>
@@ -2502,6 +2824,12 @@ watch(
                   :before-change="() => toggleDevelopment(s.row)"
                   aria-label="开发者账号"
                 />
+              </div>
+              <div>
+                <span class="user-info-label">注册：</span><span>{{ show('created_at', s.row.created_at) }}</span>
+              </div>
+              <div>
+                <span class="user-info-label">登录：</span><span>{{ show('last_login_at', s.row.last_login_at) }}</span>
               </div>
             </div>
             <div v-else-if="key === 'ip_info'" class="user-info-lines">
@@ -2562,14 +2890,26 @@ watch(
               <div>
                 <span class="user-info-label">到期：</span><span>{{ show('expires', s.row.expires, s.row) }}</span>
               </div>
+              <div>
+                <span class="user-info-label">用户状态：</span><ElTag
+                  class="user-member-tag"
+                  effect="light"
+                  :type="userTierTagType(s.row.user_tier)"
+                >
+                  {{ userTierLabel(s.row.user_tier) }}
+                </ElTag>
+              </div>
+              <div>
+                <span class="user-info-label">平台：</span><span>{{ userPlatformLabel(s.row.platform) }}</span>
+              </div>
+              <div>
+                <span class="user-info-label">备注：</span><span
+                  class="user-info-value user-info-ellipsis"
+                  :title="s.row.remark ? String(s.row.remark) : ''"
+                >{{ userRemarkLabel(s.row.remark) }}</span>
+              </div>
             </div>
             <div v-else-if="key === 'time_info'" class="user-info-lines">
-              <div>
-                <span class="user-info-label">创建：</span><span>{{ show('created_at', s.row.created_at) }}</span>
-              </div>
-              <div>
-                <span class="user-info-label">登录：</span><span>{{ show('last_login_at', s.row.last_login_at) }}</span>
-              </div>
               <div>
                 <span class="user-info-label">更新：</span><span>{{ show('updated_at', s.row.updated_at) }}</span>
               </div>
@@ -2610,18 +2950,129 @@ watch(
               :class="{ 'parse-status-tag': kind === 'parses' }"
             >
               {{ show(key, s.row[key], s.row) }}
-</ElTag><span
+</ElTag><div
               v-else-if="kind === 'users' && key === 'share_parse_count'"
-              class="user-stat user-stat-parses"
-              ><template v-if="canRead('parses') && s.row.openid"><RouterLink
-                  :to="parseRecordsLocation(s.row, 'success')"
-                  class="user-parse-link user-parse-success"
+              class="user-stat-list user-stat-total"
+            >
+              <div
+                v-for="item in featureStatRows"
+                :key="item.key"
+                class="user-stat-row"
+              >
+                <span class="user-stat-label">{{ item.label }}</span
+                ><span class="user-stat-value">
+                  <template v-if="item.failedKey">
+                    <template v-if="canRead('parses') && s.row.openid"
+                      ><RouterLink
+                        :to="parseRecordsLocation(s.row, 'success')"
+                        class="user-parse-link user-parse-success"
+                        @click.stop
+                        >成功:{{
+                          featureStatValue(
+                            s.row,
+                            'feature_total',
+                            item.key,
+                          )
+                        }}</RouterLink
+                      ><span> / </span
+                      ><RouterLink
+                        :to="parseRecordsLocation(s.row, 'failed')"
+                        class="user-parse-link user-parse-failed"
+                        @click.stop
+                        >失败:{{
+                          featureStatValue(
+                            s.row,
+                            'feature_total',
+                            item.failedKey ?? 'share_parse_failed',
+                          )
+                        }}</RouterLink
+                      ></template
+                    ><span v-else
+                      >成功:{{
+                        featureStatValue(s.row, 'feature_total', item.key)
+                      }} / 失败:{{
+                        featureStatValue(
+                          s.row,
+                          'feature_total',
+                          item.failedKey ?? 'share_parse_failed',
+                        )
+                      }}</span
+                    >
+                  </template>
+                  <template v-else
+                    >{{ featureStatValue(s.row, 'feature_total', item.key) }}</template
+                  >
+                </span>
+              </div>
+            </div>
+            <div
+              v-else-if="kind === 'users' && key === 'feature_stats'"
+              class="user-stat-list user-stat-range"
+            >
+              <div
+                v-for="item in featureStatRows"
+                :key="item.key"
+                class="user-stat-row"
+              >
+                <RouterLink
+                  v-if="canRead(featureStatPermission(item)) && s.row.openid"
+                  :to="featureStatLocation(s.row, item)"
+                  class="user-stat-label user-parse-link"
                   @click.stop
-                  >成功:{{ s.row.share_parse_success_count ?? 0 }}</RouterLink><span> / </span><RouterLink
-                  :to="parseRecordsLocation(s.row, 'failed')"
-                  class="user-parse-link user-parse-failed"
-                  @click.stop
-                  >失败:{{ s.row.share_parse_failed_count ?? 0 }}</RouterLink></template><span v-else>{{ show(key, s.row[key], s.row) }}</span></span><ElTooltip
+                  >{{ item.label }}</RouterLink
+                ><span v-else class="user-stat-label">{{ item.label }}</span
+                ><span class="user-stat-value">
+                  <template v-if="item.failedKey">
+                    <template
+                      v-if="canRead(featureStatPermission(item)) && s.row.openid"
+                      ><RouterLink
+                        :to="featureStatLocation(s.row, item, 'success')"
+                        class="user-parse-link user-parse-success"
+                        @click.stop
+                        >成功:{{
+                          featureStatValue(s.row, 'feature_range', item.key)
+                        }}</RouterLink
+                      ><span> / </span
+                      ><RouterLink
+                        :to="featureStatLocation(s.row, item, 'failed')"
+                        class="user-parse-link user-parse-failed"
+                        @click.stop
+                        >失败:{{
+                          featureStatValue(
+                            s.row,
+                            'feature_range',
+                            item.failedKey ?? 'share_parse_failed',
+                          )
+                        }}</RouterLink
+                      ></template
+                    ><span v-else
+                      >成功:{{
+                        featureStatValue(s.row, 'feature_range', item.key)
+                      }} / 失败:{{
+                        featureStatValue(
+                          s.row,
+                          'feature_range',
+                          item.failedKey ?? 'share_parse_failed',
+                        )
+                      }}</span
+                    >
+                  </template>
+                  <template v-else>
+                    <RouterLink
+                      v-if="canRead(featureStatPermission(item)) && s.row.openid"
+                      :to="featureStatLocation(s.row, item)"
+                      class="user-parse-link"
+                      @click.stop
+                      >{{ featureStatValue(s.row, 'feature_range', item.key) }}</RouterLink
+                    >
+                    <template v-else
+                      >{{ featureStatValue(s.row, 'feature_range', item.key) }}</template
+                    >
+                  </template>
+                </span>
+              </div>
+            </div>
+            <ElTooltip
               v-else-if="kind === 'users' && key === 'reserved'"
               placement="top"
               :disabled="!(Number(s.row.reserved) > 0)"
@@ -2765,7 +3216,7 @@ watch(
               : task
                 ? 260
                 : kind === 'orders'
-                  ? 150
+                  ? 110
                   : kind === 'parses' && trashed
                     ? 240
                     : 180
@@ -2866,7 +3317,15 @@ watch(
               >
                 取消
               </ElButton>
-</template><ElDropdown
+</template><ElButton
+              v-if="kind === 'users' && access.accessCodes.includes('users:update')"
+              link
+              type="primary"
+              :disabled="saving"
+              @click="openEdit(s.row)"
+            >
+              编辑
+</ElButton><ElDropdown
               v-if="
                 kind === 'users' &&
                 ['points:grant', 'points:deduct', 'membership:grant'].some(
@@ -3783,6 +4242,56 @@ watch(
         </ElButton>
       </template>
     </ElDialog>
+    <ElDialog
+      v-model="editing"
+      title="编辑用户信息"
+      width="520px"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!editSaving"
+      :show-close="!editSaving"
+    >
+      <ElForm label-position="top" :disabled="editSaving">
+        <ElFormItem label="用户">
+          <ElInput :model-value="editForm.openid" disabled />
+        </ElFormItem>
+        <ElFormItem label="用户状态">
+          <ElSelect v-model="editForm.user_tier">
+            <ElOption label="普通用户" value="normal" />
+            <ElOption label="优质用户" value="premium" />
+          </ElSelect>
+        </ElFormItem>
+        <ElFormItem label="平台">
+          <ElSelect v-model="editForm.platform">
+            <ElOption label="Android" value="android" />
+            <ElOption label="iOS" value="ios" />
+          </ElSelect>
+        </ElFormItem>
+        <ElFormItem label="备注">
+          <ElInput
+            v-model="editForm.remark"
+            type="textarea"
+            maxlength="500"
+            show-word-limit
+          />
+        </ElFormItem>
+        <ElFormItem label="修改原因（必填，1~200字）">
+          <ElInput
+            v-model="editForm.reason"
+            type="textarea"
+            maxlength="200"
+            show-word-limit
+          />
+        </ElFormItem>
+      </ElForm>
+      <template #footer>
+        <ElButton :disabled="editSaving" @click="editing = false">
+          取消
+        </ElButton>
+        <ElButton :loading="editSaving" type="primary" @click="editSave">
+          保存
+        </ElButton>
+      </template>
+    </ElDialog>
     <LoginHistoryDialog
       v-model="loginHistoryOpen"
       :openid="loginHistoryOwner"
@@ -4006,6 +4515,44 @@ watch(
 .user-stat-parses {
   color: var(--el-color-primary);
   background: var(--el-color-primary-light-9);
+}
+
+/* 功能累计 / 功能统计：紧凑的多行列表，每项一行。 */
+.user-stat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  border-radius: 6px;
+}
+
+.user-stat-total {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.user-stat-range {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+
+.user-stat-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.user-stat-label {
+  color: var(--el-text-color-secondary);
+}
+
+.user-stat-value {
+  font-weight: 700;
 }
 
 .user-stat-balance {

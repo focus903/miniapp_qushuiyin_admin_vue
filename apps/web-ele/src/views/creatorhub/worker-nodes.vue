@@ -27,6 +27,7 @@ import { requestClient } from '#/api/request';
 import CopyValue from '#/components/copy-value.vue';
 import {
   adminRealtimeState,
+  requestAdminEvents,
   subscribeAdminEvents,
 } from '#/services/admin-realtime';
 import { formatSeconds, timingStages } from '#/utils/worker-timings';
@@ -336,6 +337,20 @@ async function details(id: string) {
     if (current === detailGeneration) detailBusy.value = false;
   }
 }
+// WS 推送只刷新节点基本状态，不重置用户正在查看的耗时记录分页，省一次 timings 请求。
+async function refreshDetailLight(id: string) {
+  // 完整详情正在加载时跳过，避免递增 generation 导致其 finally 无法清除 detailBusy。
+  if (detailBusy.value) return;
+  const current = ++detailGeneration;
+  try {
+    const result = await requestClient.get<NodeEntry>(
+      `/system/worker-nodes/${encodeURIComponent(id)}`,
+    );
+    if (current === detailGeneration) selected.value = result;
+  } catch {
+    // 保留上次成功的数据，避免每次推送都弹错误。
+  }
+}
 let active = true;
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 const unsubscribe = subscribeAdminEvents((event) => {
@@ -344,22 +359,34 @@ const unsubscribe = subscribeAdminEvents((event) => {
   refreshTimer = setTimeout(() => {
     if (!active) return;
     void load();
-    if (dialog.value && selectedId.value) void details(selectedId.value);
+    if (dialog.value && selectedId.value) void refreshDetailLight(selectedId.value);
   }, 200);
 });
-onMounted(load);
+// 只有停留在任务节点页时才订阅节点变化：离开后后端停止每 5 秒查库算指纹。
+let releaseEvents: (() => void) | undefined;
+function subscribeEvents() {
+  releaseEvents ??= requestAdminEvents(['worker_nodes.changed']);
+}
+function unsubscribeEvents() {
+  releaseEvents?.();
+  releaseEvents = undefined;
+}
+onMounted(() => { void load(); subscribeEvents(); });
 onActivated(() => {
   if (!active) {
     active = true;
+    subscribeEvents();
     void load();
   }
 });
 onDeactivated(() => {
   active = false;
+  unsubscribeEvents();
   clearTimeout(refreshTimer);
 });
 onUnmounted(() => {
   active = false;
+  unsubscribeEvents();
   unsubscribe();
   clearTimeout(refreshTimer);
 });

@@ -18,6 +18,8 @@ export class AdminSocket {
   private options: Options;
   private active = false;
   private generation = 0;
+  private events: string[] = [];
+  private sentReady = false;
   private socket?: WebSocket;
   private retry?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
@@ -34,8 +36,17 @@ export class AdminSocket {
     clearTimeout(this.retry); this.clearConnection();
     this.options.status('disconnected');
   }
+  /** 声明当前关心的事件集合；连接未就绪时先记录，ready 后自动补发，重连同样重发。 */
+  setEvents(events: string[]) {
+    this.events = [...events];
+    const socket = this.socket;
+    if (socket?.readyState === 1 && this.sentReady) {
+      socket.send(JSON.stringify({ version: 1, type: 'events', events: this.events }));
+    }
+  }
   private clearConnection() {
     clearInterval(this.heartbeat); clearTimeout(this.handshake);
+    this.sentReady = false;
     const socket = this.socket; this.socket = undefined;
     if (socket) { socket.onclose = null; socket.onerror = null; socket.onmessage = null; socket.onopen = null; socket.close(); }
   }
@@ -82,8 +93,10 @@ export class AdminSocket {
           if (packet.version !== 1) return;
           lastMessage = Date.now();
           if (packet.type === 'ready') {
-            ready = true; clearTimeout(this.handshake); this.delay = 1000;
+            ready = true; this.sentReady = true; clearTimeout(this.handshake); this.delay = 1000;
             startHeartbeat(packet.config);
+            // ready 前可能已声明订阅（如页面先于连接激活），此时补发；重连同样会重发。
+            if (this.events.length) socket.send(JSON.stringify({ version: 1, type: 'events', events: this.events }));
             this.options.status('connected'); this.options.event('ready');
           } else if (ready && packet.type === 'event' && typeof packet.event === 'string') this.options.event(packet.event);
         } catch { this.schedule(generation); }

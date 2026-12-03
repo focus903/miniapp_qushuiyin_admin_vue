@@ -41,9 +41,12 @@ interface ErrorEntry {
   node: string;
   level?: string;
   openid?: null | string;
+  admin_user?: null | string;
   request_context?: null | {
     request_url?: string;
     user_id?: null | string;
+    admin_user?: null | string;
+    admin_id?: null | string;
     platform?: string;
     duration_ms?: number;
     stage?: string;
@@ -116,6 +119,7 @@ const stages: Record<string, string> = {
   parse_request: '解析请求',
   request_context_unavailable: '请求上下文采集失败',
   payment_query: '微信支付查单',
+  admin_parse_test: '后台测试解析',
 };
 function clearSelection() {
   checkedIds.value = [];
@@ -486,6 +490,22 @@ onMounted(load);
             </div>
           </template>
         </ElTableColumn>
+        <ElTableColumn label="操作管理员" min-width="150">
+          <template #default="{ row }">
+            <div class="message-cell">
+              <span class="message-text" :title="row.admin_user || ''">{{
+                row.admin_user || '—'
+              }}</span><ElButton
+                v-if="row.admin_user"
+                link
+                type="primary"
+                @click.stop="copyText(row.admin_user)"
+              >
+                复制
+              </ElButton>
+            </div>
+          </template>
+        </ElTableColumn>
         <ElTableColumn
           prop="path"
           label="接口 / 任务"
@@ -586,6 +606,9 @@ onMounted(load);
             <pre>{{ selected.request_context.request_url || '未记录' }}</pre>
             <p v-if="selected.request_context.stage === 'payment_query'">
               用户 openid：{{ selected.request_context.user_id || '未取得' }}
+            </p>
+            <p v-else-if="selected.request_context.admin_user">
+              操作管理员：{{ selected.request_context.admin_user }}
             </p>
             <p v-else>
               平台：{{ selected.request_context.platform || '未识别' }} · 用户
