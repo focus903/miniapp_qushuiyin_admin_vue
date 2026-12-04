@@ -4517,11 +4517,15 @@ watch(
   background: var(--el-color-primary-light-9);
 }
 
-/* 功能累计 / 功能统计：紧凑的多行列表，每项一行。 */
+/* 功能累计 / 功能统计：紧凑的多行列表，每项一行。
+   用两列网格保证各行的数值左边缘对齐，避免短数值被 space-between 推到最右边。 */
 .user-stat-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: max-content max-content;
+  justify-content: start;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2px;
   padding: 4px 8px;
   font-size: 12px;
   line-height: 1.5;
@@ -4540,10 +4544,8 @@ watch(
 }
 
 .user-stat-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  /* 不生成自身盒子，让 label / value 直接成为网格项，实现跨行对齐。 */
+  display: contents;
   white-space: nowrap;
 }
 

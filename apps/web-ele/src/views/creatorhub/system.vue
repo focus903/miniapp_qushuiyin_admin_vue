@@ -212,6 +212,10 @@ const AD_TYPE_LABELS: Record<string, string> = {
   watermarkAdId: '原生模板广告',
   subtitleAdId: '原生模板广告',
   videoNotesAdId: '原生模板广告',
+  extractTextAdId: '原生模板广告',
+  md5AdId: '原生模板广告',
+  imageWatermarkAdId: '原生模板广告',
+  largeImageAdId: '原生模板广告',
   awardAdId: '激励视频广告',
 };
 const PAYMENT_AD_HINT =
@@ -221,6 +225,10 @@ const AD_ROW_PAIRS: [string, string][] = [
   ['watermarkAdId', 'showWatermarkAd'],
   ['subtitleAdId', 'showSubtitleAd'],
   ['videoNotesAdId', 'showVideoNotesAd'],
+  ['extractTextAdId', 'showExtractTextAd'],
+  ['md5AdId', 'showMd5Ad'],
+  ['imageWatermarkAdId', 'showImageWatermarkAd'],
+  ['largeImageAdId', 'showLargeImageAd'],
 ];
 function adRows(group: ConfigSection): ConfigField[][] {
   const byKey = new Map(group.fields.map((field) => [field.key, field]));

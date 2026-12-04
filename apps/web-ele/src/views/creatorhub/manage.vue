@@ -222,17 +222,17 @@ watch(resource,()=>{packageOrderOpen.value=false;entitlementOpen.value=false;pag
     <template v-for="(value,key) in form" :key="key">
      <div v-if="key==='points' && form.fullscreen_points!==undefined" class="points-row">
       <ElFormItem label="框选积分" class="points-field points-field--region">
-       <ElInputNumber :model-value="Number(value)" :min="0" :max="1000000000" :precision="0" @update:model-value="v=>form[key]=v||0"/>
+       <ElInputNumber :model-value="Number(value)" :min="0" :max="1000000000" :precision="2" @update:model-value="v=>form[key]=v||0"/>
       </ElFormItem>
       <ElFormItem label="全屏积分" class="points-field points-field--fullscreen">
-       <ElInputNumber :model-value="Number(form.fullscreen_points)" :min="0" :max="1000000000" :precision="0" @update:model-value="v=>form.fullscreen_points=v||0"/>
+       <ElInputNumber :model-value="Number(form.fullscreen_points)" :min="0" :max="1000000000" :precision="2" @update:model-value="v=>form.fullscreen_points=v||0"/>
       </ElFormItem>
      </div>
      <ElFormItem v-else-if="key!=='fullscreen_points'" :label="fieldLabel(key)">
       <ElSwitch v-if="isSwitch(key)" :model-value="Number(value)" :active-value="1" :inactive-value="0" :active-text="key==='unlimited'?'不限次数':'启用'" :inactive-text="key==='unlimited'?'有限次数':'禁用'" :aria-label="fieldLabel(key)" @update:model-value="v=>form[key]=Number(v)"/>
       <ElInputNumber v-else-if="key==='price_fen'" :model-value="Number(value)/100" :min="0" :max="10000000" :precision="2" @update:model-value="v=>form[key]=Math.round((v||0)*100)"/>
       <ElInput v-else-if="key==='wx_product_id'" :model-value="String(value)" maxlength="128" placeholder="微信对应环境道具 ID，留空禁止在线支付" @update:model-value="v=>form[key]=v"/>
-      <ElInputNumber v-else-if="typeof value==='number'" :model-value="Number(value)" :min="key==='unit_size'?1:0" :max="1000000000" :precision="0" :disabled="(key==='daily_count' && Number(form.unlimited)===1) || (['single_seconds','daily_seconds'].includes(key) && !secondsAllowed)" @update:model-value="v=>form[key]=v||0"/>
+      <ElInputNumber v-else-if="typeof value==='number'" :model-value="Number(value)" :min="key==='unit_size'?1:0" :max="1000000000" :precision="key==='points'?2:0" :disabled="(key==='daily_count' && Number(form.unlimited)===1) || (['single_seconds','daily_seconds'].includes(key) && !secondsAllowed)" @update:model-value="v=>form[key]=v||0"/>
       <ElSelect v-else-if="key==='unit'" :model-value="String(value)" @update:model-value="v=>form[key]=v"><ElOption v-for="unit in allowedUnits" :key="unit" :label="unitLabels[unit]" :value="unit"/></ElSelect>
       <ElInput v-else :model-value="String(value)" maxlength="100" @update:model-value="v=>form[key]=v"/>
       <div v-if="key==='daily_limit' && resource==='point-rewards' && String(keys.code||'')==='profile'" class="w-full text-xs text-gray-500">一次性奖励：每个用户补齐头像和昵称后仅发放一次，老用户不补发；此处填 1 即可，不按自然日重置。</div>
