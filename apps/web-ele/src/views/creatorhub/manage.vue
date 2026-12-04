@@ -92,6 +92,11 @@ const tableSections = computed(() => {
  return sections.length ? sections : [{label:'', rows:[]}];
 });
 const unitLabels: Record<string,string> = {count:'次',seconds:'秒',characters:'字符'};
+// 积分支持两位小数：入库保留精度，展示与输入去掉多余的 0（1.00 → 1，1.50 → 1.5）。
+function roundPoints(v:unknown) {
+ const n = Number(v);
+ return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
 function display(row:Row,key:string) {
  const value=row[key];
  if(key==='action')return adminActionLabel(value);
@@ -99,7 +104,7 @@ function display(row:Row,key:string) {
  if(resource.value==='feature-billing'&&key==='unit_size') return value===null||value===undefined?'—':`${value} ${unitLabels[String(row.unit)]||row.unit||''}`;
  if(key==='unit') return unitLabels[String(value)] || value;
  if(key==='wx_product_id') return value || '未配置（禁止在线支付）';
- if(key==='price_fen') return (Number(value)/100).toFixed(2);
+ if(key==='price_fen') return String(Number((Number(value)/100).toFixed(2)));
  if(key==='created') return value?new Date(Number(value)*1000).toLocaleString('zh-CN',{hour12:false}):'—';
  if(key==='code' && resource.value==='point-rewards') return value==='new_user'?'新人注册奖励':value==='signin'?'签到奖励':value==='ad'?'激励广告奖励':value==='profile'?'完善头像昵称奖励':value==='invite'?'邀请好友奖励':value;
  if(key==='daily_limit' && resource.value==='point-rewards') {
@@ -114,7 +119,7 @@ function display(row:Row,key:string) {
   const fullscreen = FULLSCREEN_BILLING[String(row.feature)];
   if(fullscreen) {
    const extra = rows.value.find(item=>item.feature===fullscreen);
-   return `框选 ${value} / 全屏 ${extra?.points ?? '—'}`;
+   return `框选 ${Number(value)} / 全屏 ${extra?.points==null?'—':Number(extra.points)}`;
   }
  }
  if(key==='plan_code') return plans.value.find(item=>item.code===value)?.name || value;
@@ -222,17 +227,17 @@ watch(resource,()=>{packageOrderOpen.value=false;entitlementOpen.value=false;pag
     <template v-for="(value,key) in form" :key="key">
      <div v-if="key==='points' && form.fullscreen_points!==undefined" class="points-row">
       <ElFormItem label="框选积分" class="points-field points-field--region">
-       <ElInputNumber :model-value="Number(value)" :min="0" :max="1000000000" :precision="2" @update:model-value="v=>form[key]=v||0"/>
+       <ElInputNumber :model-value="Number(value)" :min="0" :max="1000000000" :step="0.1" @update:model-value="v=>form[key]=roundPoints(v)"/>
       </ElFormItem>
       <ElFormItem label="全屏积分" class="points-field points-field--fullscreen">
-       <ElInputNumber :model-value="Number(form.fullscreen_points)" :min="0" :max="1000000000" :precision="2" @update:model-value="v=>form.fullscreen_points=v||0"/>
+       <ElInputNumber :model-value="Number(form.fullscreen_points)" :min="0" :max="1000000000" :step="0.1" @update:model-value="v=>form.fullscreen_points=roundPoints(v)"/>
       </ElFormItem>
      </div>
      <ElFormItem v-else-if="key!=='fullscreen_points'" :label="fieldLabel(key)">
       <ElSwitch v-if="isSwitch(key)" :model-value="Number(value)" :active-value="1" :inactive-value="0" :active-text="key==='unlimited'?'不限次数':'启用'" :inactive-text="key==='unlimited'?'有限次数':'禁用'" :aria-label="fieldLabel(key)" @update:model-value="v=>form[key]=Number(v)"/>
-      <ElInputNumber v-else-if="key==='price_fen'" :model-value="Number(value)/100" :min="0" :max="10000000" :precision="2" @update:model-value="v=>form[key]=Math.round((v||0)*100)"/>
+      <ElInputNumber v-else-if="key==='price_fen'" :model-value="Number(value)/100" :min="0" :max="10000000" :step="0.01" @update:model-value="v=>form[key]=Math.round((v||0)*100)"/>
       <ElInput v-else-if="key==='wx_product_id'" :model-value="String(value)" maxlength="128" placeholder="微信对应环境道具 ID，留空禁止在线支付" @update:model-value="v=>form[key]=v"/>
-      <ElInputNumber v-else-if="typeof value==='number'" :model-value="Number(value)" :min="key==='unit_size'?1:0" :max="1000000000" :precision="key==='points'?2:0" :disabled="(key==='daily_count' && Number(form.unlimited)===1) || (['single_seconds','daily_seconds'].includes(key) && !secondsAllowed)" @update:model-value="v=>form[key]=v||0"/>
+      <ElInputNumber v-else-if="typeof value==='number'" :model-value="Number(value)" :min="key==='unit_size'?1:0" :max="1000000000" :precision="key==='points'&&resource==='feature-billing'?undefined:0" :disabled="(key==='daily_count' && Number(form.unlimited)===1) || (['single_seconds','daily_seconds'].includes(key) && !secondsAllowed)" @update:model-value="v=>form[key]=key==='points'&&resource==='feature-billing'?roundPoints(v):(v||0)"/>
       <ElSelect v-else-if="key==='unit'" :model-value="String(value)" @update:model-value="v=>form[key]=v"><ElOption v-for="unit in allowedUnits" :key="unit" :label="unitLabels[unit]" :value="unit"/></ElSelect>
       <ElInput v-else :model-value="String(value)" maxlength="100" @update:model-value="v=>form[key]=v"/>
       <div v-if="key==='daily_limit' && resource==='point-rewards' && String(keys.code||'')==='profile'" class="w-full text-xs text-gray-500">一次性奖励：每个用户补齐头像和昵称后仅发放一次，老用户不补发；此处填 1 即可，不按自然日重置。</div>

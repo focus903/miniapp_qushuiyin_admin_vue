@@ -187,9 +187,27 @@ function defaultFilters(): Record<string, string> {
     feature: '',
     is_valid: '',
     development: '',
+    // 来源小程序 AppID；仅用户列表使用，空表示全部。
+    app_id: '',
   };
 }
 const filters = ref<Record<string, string>>(defaultFilters());
+/** 来源小程序清单：用于筛选下拉与列名展示，名称由后端 WX_APPS 配置下发。 */
+const appOptions = ref<{ appId: string; name: string }[]>([]);
+let appOptionsLoaded = false;
+async function ensureAppOptions() {
+  if (appOptionsLoaded) return;
+  try {
+    const list =
+      await requestClient.get<{ appId: string; name: string }[]>(
+        '/users/sources',
+      );
+    appOptions.value = Array.isArray(list) ? list : [];
+  } catch {
+    appOptions.value = [];
+  }
+  appOptionsLoaded = true;
+}
 type OperationsListState = {
   filters: Record<string, string>;
   dates: [Date, Date] | null;
@@ -232,7 +250,10 @@ function captureListState() {
 }
 function restoreListState(name: string) {
   const saved = loadListFilterState<OperationsListState>(listStateKey(name));
-  filters.value = saved ? { ...saved.filters } : defaultFilters();
+  // 合并默认值：旧版本保存的筛选状态不含新增字段（如 app_id），直接展开会得到 undefined。
+  filters.value = saved
+    ? { ...defaultFilters(), ...saved.filters }
+    : defaultFilters();
   dates.value = toDateRange(saved?.dates);
   userCreatedDates.value = toDateRange(saved?.userCreatedDates);
   userLoginDates.value = toDateRange(saved?.userLoginDates);
@@ -819,6 +840,7 @@ const labels: Record<string, string> = {
   plan_name: '会员套餐',
   share_parse_count: '功能累计',
   feature_stats: '功能统计',
+  app_id: '来源小程序',
   source_label: '积分来源',
   source_url: '完整分享链接',
   object_url: '文件地址',
@@ -878,6 +900,7 @@ const labels: Record<string, string> = {
   plan_code: '会员套餐',
   starts: '生效时间',
   balance: '积分余额',
+  points_used: '消耗积分',
   reserved: '冻结积分',
   used_count: '已用次数',
   reserved_count: '冻结次数',
@@ -909,6 +932,7 @@ const columnMap: Record<string, string[]> = {
   login_records: ['ip', 'region', 'method', 'created'],
   users: [
     'user_info',
+    'app_id',
     'ip_info',
     'member_info',
     'feature_stats',
@@ -947,6 +971,8 @@ const columnMap: Record<string, string[]> = {
   subtitle: [
     'openid',
     'nickname',
+    'balance',
+    'points_used',
     'status',
     'process_type',
     'progress',
@@ -957,6 +983,8 @@ const columnMap: Record<string, string[]> = {
   watermark: [
     'openid',
     'nickname',
+    'balance',
+    'points_used',
     'status',
     'process_type',
     'progress',
@@ -1167,6 +1195,13 @@ function changeClass(value: unknown) {
   else if (amount < 0) tone = 'point-decrease';
   return ['point-change', tone];
 }
+/** 任务消耗：已结算为实扣；处理中额外标出冻结额度；无流水（老任务或未扣费）显示占位。 */
+function pointsUsedText(row: Row): string {
+  if (row.points_used === null || row.points_used === undefined) return '—';
+  const used = Number(row.points_used);
+  const reserved = Number(row.points_reserved || 0);
+  return reserved > 0 ? `${used}（冻结 ${reserved}）` : String(used);
+}
 function parseStatusType(
   row: Row,
 ): 'danger' | 'info' | 'primary' | 'success' | 'warning' {
@@ -1240,9 +1275,15 @@ function show(key: string, value: unknown, row: Row = {}): string {
     );
   }
   if (key === 'amount_fen' || key === 'refund_fen') {
-    if (value === null || value === undefined || value === '') return key === 'refund_fen' ? '0.00' : '—';
+    if (value === null || value === undefined || value === '') return key === 'refund_fen' ? '0' : '—';
     const fen = Number(value);
-    return Number.isFinite(fen) ? (fen / 100).toFixed(2) : '—';
+    return Number.isFinite(fen) ? trimMoney(fen / 100) : '—';
+  }
+  if (key === 'app_id') {
+    // 历史用户未标记来源时显示占位符，避免出现空白单元格。
+    const id = String(value ?? '').trim();
+    if (!id) return '—';
+    return appOptions.value.find((item) => item.appId === id)?.name || id;
   }
   if (key === 'share_parse_count')
     return `成功:${featureStatValue(row, 'feature_total', 'share_parse_success')} / 失败:${featureStatValue(row, 'feature_total', 'share_parse_failed')}`;
@@ -1397,6 +1438,7 @@ function show(key: string, value: unknown, row: Row = {}): string {
 let loadVersion = 0;
 async function load() {
   if (!canRead(kind.value)) return;
+  if (kind.value === 'users') void ensureAppOptions();
   const version = ++loadVersion;
   selected.value = [];
   busy.value = true;
@@ -1521,9 +1563,13 @@ const canRefundOrder = computed(
 function orderRefundable(row: Row): boolean {
   return String(row.status || '') === 'paid' && !!row.wx_order_id;
 }
+/** 金额展示去掉无意义的尾零：1.00→1、1.50→1.5、1.99→1.99。 */
+function trimMoney(value: number) {
+  return String(Number(Number(value).toFixed(2)));
+}
 async function refundOrder(row: Row) {
   if (!canRefundOrder.value || refundBusy.value || !orderRefundable(row)) return;
-  const amount = ((Number(row.amount_fen) || 0) / 100).toFixed(2);
+  const amount = trimMoney((Number(row.amount_fen) || 0) / 100);
   try {
     await ElMessageBox.confirm(
       `确认对订单 ${String(row.id)} 发起全额退款？退款金额 ¥${amount}。微信处理完成后会自动更新订单状态并撤回对应积分。`,
@@ -2337,6 +2383,21 @@ watch(
         @keyup.enter="search"
       />
       <ElSelect
+        v-if="kind === 'users' && appOptions.length"
+        v-model="filters.app_id"
+        clearable
+        placeholder="来源小程序"
+        style="width: 180px"
+        @change="search"
+      >
+        <ElOption
+          v-for="opt in appOptions"
+          :key="opt.appId"
+          :label="opt.name"
+          :value="opt.appId"
+        />
+      </ElSelect>
+      <ElSelect
         v-if="
           [
             'subtitle',
@@ -2652,7 +2713,7 @@ watch(
           </ElButton>
         </span>
         <span v-if="kind === 'orders'" class="order-paid-stats">
-          支付成功 {{ paidCount }} 笔，金额 ¥{{ paidAmount.toFixed(2) }}
+          支付成功 {{ paidCount }} 笔，金额 ¥{{ trimMoney(paidAmount) }}
         </span>
       </div>
       <ElButton
@@ -3194,6 +3255,10 @@ watch(
               :value="s.row.wx_order_id"
               label="复制商户单号"
             /><span
+              v-else-if="key === 'points_used'"
+              class="task-points-used"
+              >{{ pointsUsedText(s.row) }}</span
+            ><span
               v-else
               :class="
                 key === 'balance_after'
