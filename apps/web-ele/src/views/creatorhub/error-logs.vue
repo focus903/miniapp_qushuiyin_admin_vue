@@ -78,6 +78,7 @@ const rows = ref<ErrorEntry[]>([]);
 const total = ref(0);
 const page = ref(1);
 const keyword = ref('');
+const openid = ref('');
 const path = ref('');
 const status = ref<number>();
 const level = ref('');
@@ -103,6 +104,7 @@ const formattedTime = (value: number) =>
 const filtered = computed(() =>
   Boolean(
     keyword.value ||
+      openid.value ||
       path.value ||
       status.value !== undefined ||
       level.value ||
@@ -129,7 +131,7 @@ function selectionChanged(entries: ErrorEntry[]) {
   checkedIds.value = entries.map((entry) => entry.id);
 }
 const canSelect = () => !busy.value && !deleting.value;
-watch([page, keyword, path, status, level, dates], clearSelection, {
+watch([page, keyword, openid, path, status, level, dates], clearSelection, {
   deep: true,
   flush: 'sync',
 });
@@ -203,6 +205,7 @@ async function clearLogs() {
     }>('/system/error-logs/clear', {
       confirm: true,
       keyword: keyword.value || '',
+      openid: openid.value || '',
       path: path.value || '',
       status: status.value ?? null,
       level: level.value || null,
@@ -246,6 +249,7 @@ async function load() {
         page: page.value,
         page_size: 20,
         keyword: keyword.value,
+        openid: openid.value,
         path: path.value,
         status: status.value ?? undefined,
         level: level.value || undefined,
@@ -285,6 +289,7 @@ function search() {
 }
 function reset() {
   keyword.value = '';
+  openid.value = '';
   path.value = '';
   status.value = undefined;
   level.value = '';
@@ -374,6 +379,13 @@ onMounted(load);
           placeholder="错误原因 / 异常类型 / 请求或任务编号"
           clearable
           aria-label="关键词"
+          @keyup.enter="search"
+        />
+        <ElInput
+          v-model="openid"
+          placeholder="OpenID"
+          clearable
+          aria-label="OpenID"
           @keyup.enter="search"
         />
         <ElInput
