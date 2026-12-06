@@ -22,6 +22,8 @@ import {
   ElRadio,
   ElRadioGroup,
   ElSelect,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
 
 import { requestClient } from '#/api/request';
@@ -64,12 +66,28 @@ type LocalValues = {
   videoDiffueraserDilation: number;
 };
 type Status = Profile & {
+  callback_registered?: boolean;
+  callback_error?: string;
   local_values?: LocalValues;
   storage_ready: boolean;
   execution_ready: boolean;
   provider_configs: Record<Provider, Profile>;
 };
 type CheckResult = { ok: boolean; message: string; elapsed_ms?: number };
+type BillingItem = {
+  billing_id?: string;
+  billing_type?: string;
+  credits?: number;
+  task_id?: string;
+  task_type?: string;
+  model?: string;
+  method?: string;
+  metering?: number;
+  duration?: number | null;
+  amount?: number;
+  create_at?: number;
+};
+type BillingResult = { total_pages: number; items: BillingItem[] };
 type EnvironmentItem = {
   install_command?: string;
   install_hint?: string;
@@ -147,6 +165,47 @@ const result = ref<CheckResult | null>(null);
 const pageActive = ref(true);
 const guideOpen = ref(false);
 const connHelpOpen = ref(false);
+const billingOpen = ref(false);
+const billingLoading = ref(false);
+const billingPage = ref(1);
+const billingTotalPages = ref(0);
+const billingItems = ref<BillingItem[]>([]);
+const billingTypeLabels: Record<string, string> = {
+  free: '赠送积分',
+  buy_credits: '购买积分',
+  consume: '消耗积分',
+  refund: '退款',
+};
+const billingTaskLabels: Record<string, string> = {
+  removeWatermark_vid: '去水印/去字幕',
+  eraseObject_vid: '万能视频消除',
+  upscale_vid: '视频增强',
+  eraseObject_pic: '图片消除',
+};
+function billingTime(timestamp?: number) {
+  return timestamp ? new Date(timestamp * 1000).toLocaleString('zh-CN') : '—';
+}
+async function loadBilling(page: number) {
+  billingLoading.value = true;
+  try {
+    const data = await requestClient.post<BillingResult>(
+      '/system/video-cloud-config/wuhenai-billings',
+      { page_index: page },
+      { timeout: 30_000 },
+    );
+    billingPage.value = page;
+    billingTotalPages.value = Number(data.total_pages || 0);
+    billingItems.value = Array.isArray(data.items) ? data.items : [];
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '账单查询失败');
+  } finally {
+    billingLoading.value = false;
+  }
+}
+function openBilling() {
+  billingOpen.value = true;
+  void loadBilling(1);
+}
 // 每条命令单独一块、单独一个复制按钮。cd 这类路径提示放在文字说明里，不进命令块。
 const NODE_PROJECT_HINT = '含 .env 和 .venv 的工作节点项目目录';
 const nodeCheckSteps = [
@@ -529,6 +588,49 @@ onDeactivated(() => {
         <ElButton type="primary" @click="connHelpOpen = false">知道了</ElButton>
       </template>
     </ElDialog>
+    <ElDialog
+      v-model="billingOpen"
+      title="无痕AI账单（近 90 天）"
+      width="min(1100px, 96vw)"
+      top="6vh"
+      destroy-on-close
+    >
+      <ElTable v-loading="billingLoading" :data="billingItems" size="small" border>
+        <ElTableColumn label="时间" width="170">
+          <template #default="{ row }">{{ billingTime(row.create_at) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="类型" width="110">
+          <template #default="{ row }">{{ billingTypeLabels[row.billing_type] || row.billing_type || '—' }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="积分" width="100" prop="credits" />
+        <ElTableColumn label="任务类型" width="140">
+          <template #default="{ row }">{{ billingTaskLabels[row.task_type] || row.task_type || '—' }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="任务ID" min-width="180" prop="task_id" show-overflow-tooltip />
+        <ElTableColumn label="模型" width="150" prop="model" show-overflow-tooltip />
+        <ElTableColumn label="方式" width="110" prop="method" show-overflow-tooltip />
+        <ElTableColumn label="计费依据" width="100" prop="metering" />
+        <ElTableColumn label="时长（秒）" width="110">
+          <template #default="{ row }">
+            {{ row.duration ?? '—' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="金额（元）" width="110" prop="amount" />
+      </ElTable>
+      <template #footer>
+        <ElButton :disabled="billingLoading || billingPage <= 1" @click="loadBilling(billingPage - 1)">
+          上一页
+        </ElButton>
+        <span class="billing-page">第 {{ billingPage }} / {{ Math.max(1, billingTotalPages) }} 页</span>
+        <ElButton
+          :disabled="billingLoading || (billingTotalPages > 0 && billingPage >= billingTotalPages)"
+          @click="loadBilling(billingPage + 1)"
+        >
+          下一页
+        </ElButton>
+        <ElButton @click="billingOpen = false">关闭</ElButton>
+      </template>
+    </ElDialog>
     <template v-if="form.mode === 'local'">
       <p class="help" aria-live="polite">
         {{
@@ -777,6 +879,13 @@ onDeactivated(() => {
         </p>
       </template>
       <template v-else-if="form.provider === 'wuhenai'">
+        <ElAlert
+          v-if="status?.callback_error"
+          :title="'无痕AI回调注册失败：' + status.callback_error"
+          type="warning"
+          :closable="false"
+          class="mb-4"
+        />
         <ElFormItem label="API Key">
           <ElInput
             v-model="form.api_key"
@@ -820,13 +929,17 @@ onDeactivated(() => {
         </div>
         <p class="help">
           去水印与去字幕共用此接口。用户框选区域时按局部处理，未框选时全屏处理。
-          结果由无痕AI回传主站，需在基础配置中填写小程序接口地址（公网可访问）。
+          结果由无痕AI回传主站，需在基础配置中填写小程序接口地址（公网可访问）。保存本配置时会自动向无痕AI注册任务回调，用于记录本次消耗积分和进度；已保存过的配置请再点一次保存。
           处理按积分计费，失败不扣费。<a
             href="https://www.wuhenai.com/api-docs"
             target="_blank"
             rel="noopener noreferrer"
             >无痕AI接口文档</a
           >
+        </p>
+        <ElButton text type="primary" @click="openBilling">查询无痕AI账单</ElButton>
+        <p class="help">
+          使用已保存的无痕AI API Key 查询近 90 天账单，只读、不扣费。任务回调会把本次消耗的积分和计费时长写入对应任务记录。
         </p>
       </template>
       <template v-else-if="form.provider === 'volc_mediakit'">
@@ -986,6 +1099,12 @@ onDeactivated(() => {
   </ElForm>
 </template>
 <style scoped>
+.billing-page {
+  margin: 0 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
 .help {
   width: 100%;
   margin: 6px 0 16px;

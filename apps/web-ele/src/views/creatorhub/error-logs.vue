@@ -21,6 +21,8 @@ import {
   ElSelect,
   ElTable,
   ElTableColumn,
+  ElTabPane,
+  ElTabs,
   ElTag,
 } from 'element-plus';
 
@@ -66,6 +68,18 @@ interface Health {
   pending: number;
   suppressed?: number;
 }
+interface FileEntry {
+  name: string;
+  size: number;
+  mtime: number;
+  active: boolean;
+}
+interface FileContent {
+  name: string;
+  items: ErrorEntry[];
+  limit: number;
+  truncated: boolean;
+}
 const access = useAccessStore();
 const canDelete = computed(() =>
   access.accessCodes.includes('error-logs:delete'),
@@ -90,8 +104,38 @@ const selected = ref<ErrorEntry>();
 const dialog = ref(false);
 const detailBusy = ref(false);
 const detailError = ref('');
+const activeTab = ref('database');
+const files = ref<FileEntry[]>([]);
+const fileTable = ref<TableInstance>();
+const checkedFiles = ref<string[]>([]);
+const filesDeleting = ref(false);
+const filesBusy = ref(false);
+const fileError = ref('');
+const fileDialog = ref(false);
+const fileDetail = ref<FileContent>();
+const currentFileRow = ref<FileEntry>();
+const fileDetailBusy = ref(false);
+const fileDetailError = ref('');
+const fileKeyword = ref('');
+const fileLimit = ref(200);
 let generation = 0;
 let detailGeneration = 0;
+let fileGeneration = 0;
+const filteredFiles = computed(() => {
+  const keyword = fileKeyword.value.trim().toLowerCase();
+  return keyword
+    ? files.value.filter((item) => item.name.toLowerCase().includes(keyword))
+    : files.value;
+});
+function clearFileSelection() {
+  checkedFiles.value = [];
+  fileTable.value?.clearSelection();
+}
+function fileSelectionChanged(entries: FileEntry[]) {
+  checkedFiles.value = entries.map((item) => item.name);
+}
+const canSelectFile = (row: FileEntry) =>
+  !row.active && !filesBusy.value && !filesDeleting.value;
 const degraded = computed(
   () =>
     health.value &&
@@ -346,6 +390,182 @@ async function copy() {
     ElMessage.warning('复制失败，请手动选择详情文字复制');
   }
 }
+const formattedSize = (value: number) => {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+};
+async function loadFiles() {
+  clearFileSelection();
+  const current = ++fileGeneration;
+  filesBusy.value = true;
+  fileError.value = '';
+  try {
+    const result = await requestClient.get<{
+      directory: string;
+      items: FileEntry[];
+    }>('/system/error-logs/files');
+    if (current !== fileGeneration) return;
+    files.value = result.items;
+    if (health.value) health.value.directory = result.directory;
+  } catch (caughtError) {
+    if (current !== fileGeneration) return;
+    fileError.value =
+      caughtError instanceof Error
+        ? caughtError.message
+        : '读取文件日志列表失败。';
+    files.value = [];
+  } finally {
+    if (current === fileGeneration) filesBusy.value = false;
+  }
+}
+async function openFile(row: FileEntry) {
+  const current = ++detailGeneration;
+  currentFileRow.value = row;
+  fileDetail.value = undefined;
+  fileDialog.value = true;
+  fileDetailBusy.value = true;
+  fileDetailError.value = '';
+  try {
+    const result = await requestClient.get<FileContent>(
+      `/system/error-logs/files/${encodeURIComponent(row.name)}`,
+      { params: { limit: fileLimit.value } },
+    );
+    if (current === detailGeneration) fileDetail.value = result;
+  } catch (caughtError) {
+    if (current === detailGeneration)
+      fileDetailError.value =
+        caughtError instanceof Error ? caughtError.message : '文件内容读取失败';
+  } finally {
+    if (current === detailGeneration) fileDetailBusy.value = false;
+  }
+}
+async function deleteFile(row: FileEntry) {
+  if (!canDelete.value || row.active || filesBusy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定删除日志文件 ${row.name}？删除后无法恢复，正在写入的文件不可删除。`,
+      '删除文件错误日志',
+      {
+        type: 'warning',
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+      },
+    );
+  } catch {
+    return;
+  }
+  filesBusy.value = true;
+  try {
+    await requestClient.delete(
+      `/system/error-logs/files/${encodeURIComponent(row.name)}`,
+    );
+    if (fileDialog.value && fileDetail.value?.name === row.name) {
+      detailGeneration++;
+      fileDialog.value = false;
+      fileDetail.value = undefined;
+    }
+    ElMessage.success('已删除日志文件');
+    await loadFiles();
+  } catch (caughtError) {
+    ElMessage.error(
+      caughtError instanceof Error ? caughtError.message : '删除失败，请稍后重试',
+    );
+  } finally {
+    filesBusy.value = false;
+  }
+}
+async function deleteSelectedFiles() {
+  if (!canDelete.value || filesDeleting.value || filesBusy.value) return;
+  const names = [...new Set(checkedFiles.value)];
+  if (!names.length) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定删除选中的 ${names.length} 个日志文件？删除后无法恢复，正在写入的文件会自动跳过。`,
+      '批量删除文件错误日志',
+      {
+        type: 'warning',
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+      },
+    );
+  } catch {
+    return;
+  }
+  filesDeleting.value = true;
+  try {
+    const result = await requestClient.post<{
+      deleted: number;
+      skipped: number;
+    }>('/system/error-logs/files/delete', { names });
+    closeDeletedFileDialog(names);
+    ElMessage.success(
+      `已删除 ${result.deleted} 个日志文件${result.skipped ? `，跳过 ${result.skipped} 个` : ''}`,
+    );
+    await loadFiles();
+  } catch (caughtError) {
+    ElMessage.error(
+      caughtError instanceof Error ? caughtError.message : '删除失败，请稍后重试',
+    );
+  } finally {
+    filesDeleting.value = false;
+  }
+}
+async function clearAllFiles() {
+  if (!canDelete.value || filesDeleting.value || filesBusy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '将删除当前节点所有已归档的错误日志文件，正在写入的文件保留。删除后无法恢复。',
+      '清空文件错误日志',
+      {
+        type: 'warning',
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+      },
+    );
+  } catch {
+    return;
+  }
+  filesDeleting.value = true;
+  try {
+    const result = await requestClient.post<{
+      deleted: number;
+    }>('/system/error-logs/files/clear', { confirm: true });
+    closeDeletedFileDialog(files.value.map((item) => item.name));
+    ElMessage.success(
+      result.deleted > 0 ? `已删除 ${result.deleted} 个日志文件` : '没有可删除的日志文件',
+    );
+    await loadFiles();
+  } catch (caughtError) {
+    ElMessage.error(
+      caughtError instanceof Error ? caughtError.message : '删除失败，请稍后重试',
+    );
+  } finally {
+    filesDeleting.value = false;
+  }
+}
+function closeDeletedFileDialog(names: string[]) {
+  if (fileDialog.value && fileDetail.value && names.includes(fileDetail.value.name)) {
+    detailGeneration++;
+    fileDialog.value = false;
+    fileDetail.value = undefined;
+  }
+}
+async function copyFileContent() {
+  if (!fileDetail.value) return;
+  try {
+    await navigator.clipboard.writeText(
+      fileDetail.value.items.map((item) => JSON.stringify(item)).join('\n'),
+    );
+    ElMessage.success('已复制文件内容');
+  } catch {
+    ElMessage.warning('复制失败，请手动选择内容复制');
+  }
+}
+watch(fileKeyword, clearFileSelection);
+watch(activeTab, (value) => {
+  if (value === 'files' && !files.value.length && !fileError.value) loadFiles();
+});
 onMounted(load);
 </script>
 
@@ -357,6 +577,8 @@ onMounted(load);
       :closable="false"
       class="mb-4"
     />
+    <ElTabs v-model="activeTab">
+      <ElTabPane label="数据库日志" name="database">
     <ElAlert
       v-if="error"
       :title="error"
@@ -577,6 +799,113 @@ onMounted(load);
         {{ health.suppressed ?? 0 }} 条
       </p>
     </ElCard>
+      </ElTabPane>
+      <ElTabPane label="文件错误日志" name="files">
+        <ElAlert
+          v-if="fileError"
+          :title="fileError"
+          type="error"
+          show-icon
+          :closable="false"
+          class="mb-4"
+        />
+        <ElCard>
+          <div class="filters">
+            <ElInput
+              v-model="fileKeyword"
+              placeholder="按文件名筛选"
+              clearable
+              aria-label="文件名筛选"
+            />
+            <ElSelect
+              v-model="fileLimit"
+              aria-label="读取行数"
+              @change="fileDialog && currentFileRow && openFile(currentFileRow)"
+            >
+              <ElOption label="读取最近 100 行" :value="100" />
+              <ElOption label="读取最近 200 行" :value="200" />
+              <ElOption label="读取最近 500 行" :value="500" />
+              <ElOption label="读取最近 1000 行" :value="1000" />
+            </ElSelect>
+            <ElButton
+              v-if="fileDialog && currentFileRow"
+              :loading="fileDetailBusy"
+              @click="openFile(currentFileRow)"
+            >
+              重载内容
+            </ElButton>
+            <ElButton :loading="filesBusy" @click="loadFiles">刷新</ElButton>
+          </div>
+          <div v-if="canDelete" class="delete-toolbar">
+            <ElButton
+              type="danger"
+              :disabled="filesBusy || filesDeleting || !checkedFiles.length"
+              :loading="filesDeleting"
+              @click="deleteSelectedFiles"
+            >
+              批量删除
+            </ElButton>
+            <ElButton
+              type="danger"
+              plain
+              :disabled="filesBusy || filesDeleting || files.length === 0"
+              :loading="filesDeleting"
+              @click="clearAllFiles"
+            >
+              全部删除
+            </ElButton>
+            <span>已选择 {{ checkedFiles.length }} 个文件</span>
+          </div>
+          <ElTable
+            ref="fileTable"
+            v-loading="filesBusy"
+            :data="filteredFiles"
+            row-key="name"
+            empty-text="暂无日志文件"
+            @selection-change="fileSelectionChanged"
+          >
+            <ElTableColumn
+              v-if="canDelete"
+              type="selection"
+              width="48"
+              :selectable="canSelectFile"
+            />
+            <ElTableColumn prop="name" label="文件名" min-width="280" show-overflow-tooltip />
+            <ElTableColumn label="状态" width="110">
+              <template #default="{ row }">
+                <ElTag :type="row.active ? 'success' : 'info'">
+                  {{ row.active ? '写入中' : '已归档' }}
+                </ElTag>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="大小" width="120">
+              <template #default="{ row }">{{ formattedSize(row.size) }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="修改时间" width="180">
+              <template #default="{ row }">{{ formattedTime(row.mtime) }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="操作" :width="canDelete ? 160 : 80" fixed="right">
+              <template #default="{ row }">
+                <ElButton link type="primary" @click="openFile(row as FileEntry)">
+                  查看
+                </ElButton><ElButton
+                  v-if="canDelete"
+                  link
+                  type="danger"
+                  :disabled="row.active || filesBusy"
+                  @click="deleteFile(row as FileEntry)"
+                >
+                  删除
+                </ElButton>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+          <p class="storage-hint">
+            仅展示符合命名规则的日志文件，默认读取文件末尾 200 行；写入中的文件不可删除，文件超期由系统按保留天数自动清理。
+          </p>
+        </ElCard>
+      </ElTabPane>
+    </ElTabs>
     <ElDialog v-model="dialog" title="错误详情" width="min(900px, 94vw)">
       <div v-loading="detailBusy" class="detail-content">
         <ElAlert
@@ -681,6 +1010,45 @@ onMounted(load);
 </ElButton><ElButton @click="dialog = false">关闭</ElButton>
       </template>
     </ElDialog>
+    <ElDialog
+      v-model="fileDialog"
+      :title="`文件内容：${fileDetail?.name || ''}`"
+      width="min(1000px, 96vw)"
+    >
+      <div v-loading="fileDetailBusy" class="detail-content">
+        <ElAlert
+          v-if="fileDetailError"
+          :title="fileDetailError"
+          type="error"
+          :closable="false"
+        />
+        <p v-if="fileDetail?.truncated" class="file-hint">
+          仅展示文件末尾 {{ fileDetail.limit }} 行，更早内容可登录服务器查看。
+        </p>
+        <div
+          v-for="(item, index) in fileDetail?.items || []"
+          :key="index"
+          class="file-entry"
+        >
+          <div class="detail-heading">
+            <h3>#{{ index + 1 }} · {{ formattedTime(item.created) }} · {{ item.level || 'ERROR' }}</h3>
+          </div>
+          <p v-if="item.path">接口 / 任务：{{ item.method }} {{ item.path }}</p>
+          <p v-if="item.message" class="file-message">{{ item.message }}</p>
+          <pre v-if="item.traceback">{{ item.traceback }}</pre>
+          <pre v-else>{{ JSON.stringify(item, null, 2) }}</pre>
+        </div>
+        <p v-if="fileDetail && !fileDetail.items.length" class="file-hint">
+          该文件暂无可展示内容。
+        </p>
+      </div>
+      <template #footer>
+        <ElButton :disabled="!fileDetail?.items?.length" @click="copyFileContent">
+          复制文件内容
+        </ElButton>
+        <ElButton @click="fileDialog = false">关闭</ElButton>
+      </template>
+    </ElDialog>
   </Page>
 </template>
 
@@ -775,5 +1143,25 @@ onMounted(load);
   white-space: pre-wrap;
   background: var(--el-fill-color-light);
   border-radius: 6px;
+}
+
+.file-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.file-entry {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.file-entry:last-child {
+  border-bottom: none;
+}
+
+.file-message {
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 </style>

@@ -318,9 +318,9 @@ function featureStatLocation(
   row: Row,
   item: FeatureStatRow,
   status?: 'success' | 'failed',
+  timeRange = featureStatRangeQuery(),
 ) {
   const openid = String(row.openid || '');
-  const timeRange = featureStatRangeQuery();
   switch (item.key) {
     case 'share_parse_success':
       return {
@@ -368,8 +368,37 @@ function featureStatPermission(item: FeatureStatRow): string {
       return '';
   }
 }
-const loginHistoryOpen = ref(false);
-const loginHistoryOwner = ref('');
+// 邀请人数弹框：点击用户行的邀请人数后加载该用户邀请的好友列表。
+const inviteesOpen = ref(false);
+const inviteesOwner = ref('');
+const inviteesRows = ref<Row[]>([]);
+const inviteesTotal = ref(0);
+const inviteesLoading = ref(false);
+async function openInvitees(row: Row) {
+  const count = Number(row.invite_count ?? 0);
+  if (!access.accessCodes.includes('users:read') || count <= 0) return;
+  inviteesOwner.value = String(row.openid ?? '');
+  inviteesRows.value = [];
+  inviteesTotal.value = count;
+  inviteesOpen.value = true;
+  inviteesLoading.value = true;
+  try {
+    const data = await requestClient.get<Result>(
+      `/operations/users/${encodeURIComponent(inviteesOwner.value)}/invitees`,
+      { params: { page: 1, page_size: 100 } },
+    );
+    inviteesRows.value = Array.isArray(data?.items) ? data.items : [];
+    inviteesTotal.value = Number(data?.total ?? count);
+  } catch {
+    inviteesRows.value = [];
+  } finally {
+    inviteesLoading.value = false;
+  }
+}
+function formatInviteTime(value: unknown): string {
+  const seconds = Number(value ?? 0);
+  return seconds > 0 ? new Date(seconds * 1000).toLocaleString('zh-CN') : '—';
+}
 function openLoginHistory(row: Row) {
   if (!access.accessCodes.includes('users:read')) return;
   loginHistoryOwner.value = String(row.openid);
@@ -379,10 +408,12 @@ watch(
   () => route.fullPath,
   () => {
     loginHistoryOpen.value = false;
+    inviteesOpen.value = false;
   },
 );
 onDeactivated(() => {
   loginHistoryOpen.value = false;
+  inviteesOpen.value = false;
   captureListState();
 });
 const overview = ref<Row>({});
@@ -829,6 +860,7 @@ const labels: Record<string, string> = {
   ip: '登录 IP',
   method: '登录方式',
   ledger_user_info: '用户信息',
+  avatar: '头像',
   user_info: '用户信息',
   ip_info: 'IP信息',
   member_info: '会员信息',
@@ -840,8 +872,10 @@ const labels: Record<string, string> = {
   plan_name: '会员套餐',
   share_parse_count: '功能累计',
   feature_stats: '功能统计',
+  promotion_info: '邀请信息',
   app_id: '来源小程序',
   source_label: '积分来源',
+  remark: '备注',
   source_url: '完整分享链接',
   object_url: '文件地址',
   association_note: '关联说明',
@@ -852,6 +886,7 @@ const labels: Record<string, string> = {
   development: '开发账号',
   status: '状态',
   process_type: '处理类型',
+  processor: '处理方式',
   deleted_at: '删除时间',
   deleted_by: '删除管理员ID',
   scene: '场景',
@@ -879,6 +914,9 @@ const labels: Record<string, string> = {
   error: '错误原因',
   detected_frames: '修复帧数',
   duration: '时长（秒）',
+  provider_credits: '无痕消耗',
+  provider_metering: '计费依据',
+  provider_progress: '回调进度',
   size: '文件大小',
   width: '视频宽度',
   height: '视频高度',
@@ -931,8 +969,10 @@ const labels: Record<string, string> = {
 const columnMap: Record<string, string[]> = {
   login_records: ['ip', 'region', 'method', 'created'],
   users: [
-    'user_info',
     'app_id',
+    'avatar',
+    'user_info',
+    'promotion_info',
     'ip_info',
     'member_info',
     'feature_stats',
@@ -972,11 +1012,15 @@ const columnMap: Record<string, string[]> = {
     'openid',
     'nickname',
     'balance',
+    'duration',
     'points_used',
     'status',
     'process_type',
+    'processor',
+    'provider_credits',
+    'provider_metering',
+    'provider_progress',
     'progress',
-    'duration',
     'error',
     'created',
   ],
@@ -984,11 +1028,15 @@ const columnMap: Record<string, string[]> = {
     'openid',
     'nickname',
     'balance',
+    'duration',
     'points_used',
     'status',
     'process_type',
+    'processor',
+    'provider_credits',
+    'provider_metering',
+    'provider_progress',
     'progress',
-    'duration',
     'error',
     'created',
   ],
@@ -1065,8 +1113,14 @@ const columns = computed(() => {
 const task = computed(() => ['subtitle', 'watermark'].includes(kind.value));
 const taskColumnWidths: Record<string, number> = {
   nickname: 72,
+  balance: 80,
+  points_used: 80,
   status: 72,
   process_type: 92,
+  processor: 92,
+  provider_credits: 92,
+  provider_metering: 92,
+  provider_progress: 92,
   progress: 76,
   duration: 76,
   openid: 180,
@@ -1121,6 +1175,31 @@ const canRead = (name: string) =>
   access.accessCodes.includes(
     `${name === 'memberships' ? 'membership' : name}:read`,
   );
+/** 积分流水的 feature 与用户列表功能统计项映射；只有功能消费才跳对应记录页。 */
+const pointFeatureStatItems: Record<string, FeatureStatRow> = {
+  parse_share: featureStatRows[0],
+  extract_text_link: featureStatRows[1],
+  extract_text_upload: featureStatRows[2],
+  remove_watermark: featureStatRows[3],
+  remove_watermark_fullscreen: featureStatRows[3],
+  remove_subtitle: featureStatRows[4],
+  remove_subtitle_fullscreen: featureStatRows[4],
+  image_repair: featureStatRows[5],
+};
+function canPointFeatureLink(row: Row) {
+  const item = pointFeatureStatItems[String(row.feature || '')];
+  return !!item && !!row.openid && canRead(featureStatPermission(item));
+}
+function pointFeatureLocation(row: Row) {
+  const item = pointFeatureStatItems[String(row.feature || '')];
+  if (!item) return { path: '', query: {} as Record<string, string> };
+  // 用本条流水的发生时间筛选，避免用户列表默认「今天」把历史记录漏掉。
+  const created = Number(row.created || 0);
+  const timeRange = created
+    ? { start: String(Math.max(0, created - 3600)), end: String(created + 3600) }
+    : { start: '0', end: '0' };
+  return featureStatLocation(row, item, undefined, timeRange);
+}
 const statusOptions = computed(() => {
   if (task.value) {
     return [
@@ -1405,7 +1484,21 @@ function show(key: string, value: unknown, row: Row = {}): string {
         } as Record<string, string>
       )[String(value)] || String(value)
     );
+  if (key === 'provider_credits') return String(value);
+  if (key === 'provider_metering') return `${value} 秒`;
+  if (key === 'provider_progress') return `${value}%`;
+  if (key === 'processor')
+    return (
+      (
+        {
+          server: '服务器',
+          wuhenai: '无痕AI',
+          tencent_mps: '腾讯云MPS',
+        } as Record<string, string>
+      )[String(value)] || String(value)
+    );
   if (key === 'source_label') return typeof value === 'string' ? value : '';
+  if (key === 'remark') return value ? String(value) : '—';
   if (key === 'feature') return featureLabel(value);
   if (key === 'method')
     return (
@@ -1426,6 +1519,10 @@ function show(key: string, value: unknown, row: Row = {}): string {
         { points: '积分充值', membership: '会员开通' } as Record<string, string>
       )[String(value)] || String(value)
     );
+  if (key === 'duration') {
+    const seconds = Number(value);
+    return Number.isFinite(seconds) ? String(Math.round(seconds)) : String(value);
+  }
   if (key === 'point_change')
     return `${Number(value) > 0 ? '+' : ''}${Number(value)}`;
   if (key === 'points') {
@@ -2048,17 +2145,25 @@ async function grantSave() {
     saving.value = false;
   }
 }
-/** 用户信息编辑弹窗：用户等级 / 平台 / 备注 / 修改原因。 */
+/** 用户信息编辑弹窗：头像 / 昵称 / 用户等级 / 平台 / 备注 / 修改原因。 */
 const editing = ref(false);
 const editSaving = ref(false);
 const editForm = ref({
   openid: '',
   user_tier: 'normal',
   platform: 'android',
+  nickname: '',
   remark: '',
   reason: '',
 });
+const editAvatarFile = ref<File | null>(null);
+const editAvatarPreview = ref('');
+const editingAvatarUrl = ref('');
 function openEdit(row: Row) {
+  if (editAvatarPreview.value) URL.revokeObjectURL(editAvatarPreview.value);
+  editAvatarFile.value = null;
+  editAvatarPreview.value = '';
+  editingAvatarUrl.value = String(row.avatar_url || '');
   editForm.value = {
     openid: String(row.openid || ''),
     user_tier: String(row.user_tier) === 'premium' ? 'premium' : 'normal',
@@ -2066,10 +2171,28 @@ function openEdit(row: Row) {
       String(row.platform || '').trim().toLowerCase() === 'ios'
         ? 'ios'
         : 'android',
+    nickname: String(row.nickname || ''),
     remark: String(row.remark || ''),
     reason: '',
   };
   editing.value = true;
+}
+function chooseEditAvatar(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (!file.type.startsWith('image/')) {
+    ElMessage.warning('请选择图片文件');
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    ElMessage.warning('头像不能超过5MB');
+    return;
+  }
+  if (editAvatarPreview.value) URL.revokeObjectURL(editAvatarPreview.value);
+  editAvatarFile.value = file;
+  editAvatarPreview.value = URL.createObjectURL(file);
 }
 async function editSave() {
   if (editSaving.value) return;
@@ -2078,17 +2201,29 @@ async function editSave() {
     ElMessage.warning('请填写1至200字修改原因');
     return;
   }
+  const nickname = editForm.value.nickname.trim();
+  if (nickname.length > 32) {
+    ElMessage.warning('昵称不能超过32个字符');
+    return;
+  }
   editSaving.value = true;
   try {
-    await requestClient.put(
-      `/users/${encodeURIComponent(editForm.value.openid)}/profile`,
-      {
-        user_tier: editForm.value.user_tier,
-        platform: editForm.value.platform,
-        remark: editForm.value.remark,
-        reason,
-      },
-    );
+    const openid = encodeURIComponent(editForm.value.openid);
+    if (editAvatarFile.value) {
+      const form = new FormData();
+      form.append('image', editAvatarFile.value);
+      form.append('reason', reason);
+      await requestClient.post(`/users/${openid}/avatar`, form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    await requestClient.put(`/users/${openid}/profile`, {
+      user_tier: editForm.value.user_tier,
+      platform: editForm.value.platform,
+      nickname,
+      remark: editForm.value.remark,
+      reason,
+    });
     editing.value = false;
     ElMessage.success('用户信息已更新');
     await load();
@@ -2726,6 +2861,7 @@ watch(
       >
         删除所选（{{ selected.length }}）
 </ElButton><ElTable
+        :class="kind === 'users' ? 'users-compact-table' : ''"
         v-loading="busy || recycleSaving"
         :data="rows"
         :row-key="
@@ -2754,7 +2890,6 @@ watch(
         /><ElTableColumn
           v-if="
             [
-              'users',
               'orders',
               'points',
               'memberships',
@@ -2784,9 +2919,11 @@ watch(
               ? undefined
               : columnWidth(key)
                 ? columnWidth(key)
-                : key === 'ledger_user_info'
+                  : key === 'ledger_user_info'
                   ? 340
-                  : undefined
+                  : key === 'avatar'
+                    ? 80
+                    : undefined
           "
           :min-width="
             columnWidth(key)
@@ -2795,22 +2932,32 @@ watch(
                 ? 360
                 : key === 'ledger_user_info'
                   ? 340
-                  : key === 'user_info'
-                    ? 360
+                  : key === 'avatar'
+                    ? 80
+                    : key === 'user_info'
+                    ? 200
                     : key === 'ip_info'
-                      ? 220
-                      : key === 'member_info' || key === 'time_info'
-                        ? 210
-                        : ['share_parse_count', 'feature_stats'].includes(key)
-                            ? 260
-                            : key === 'openid' || key === 'error'
-                              ? 220
-                              : 150
+                      ? 150
+                      : key === 'promotion_info'
+                        ? 95
+                        : key === 'member_info' || key === 'time_info'
+                          ? 140
+                          : key === 'app_id'
+                            ? 100
+                            : key === 'reserved'
+                              ? 90
+                              : ['share_parse_count', 'feature_stats'].includes(key)
+                                ? 240
+                                : key === 'openid' || key === 'error'
+                                  ? 220
+                                  : 150
           "
           :show-overflow-tooltip="
             ![
               'ledger_user_info',
+              'avatar',
               'user_info',
+              'promotion_info',
               'ip_info',
               'member_info',
               'time_info',
@@ -2853,6 +3000,11 @@ watch(
                 :title="show('nickname', s.row.nickname)"
                 >{{ show('nickname', s.row.nickname) }}</span>
             </div>
+            <div v-else-if="key === 'avatar'">
+              <ElAvatar :size="44" :src="String(s.row.avatar_url || '')">
+                用户
+              </ElAvatar>
+            </div>
             <div v-else-if="key === 'user_info'" class="user-info-lines">
               <div>
                 <span class="user-info-label">OpenId：</span><CopyValue
@@ -2891,6 +3043,40 @@ watch(
               </div>
               <div>
                 <span class="user-info-label">登录：</span><span>{{ show('last_login_at', s.row.last_login_at) }}</span>
+              </div>
+            </div>
+            <div
+              v-else-if="key === 'promotion_info'"
+              class="user-info-lines promotion-info-lines"
+            >
+              <div>
+                <span class="user-info-label">我的上级：</span>
+                <CopyValue
+                  v-if="s.row.inviter_openid"
+                  class="user-info-value"
+                  :value="s.row.inviter_openid"
+                  label="复制上级邀请人 OpenId"
+                >
+                  <span
+                    class="user-info-ellipsis"
+                    :title="s.row.inviter_nickname || String(s.row.inviter_openid)"
+                    >{{ s.row.inviter_nickname || String(s.row.inviter_openid) }}</span
+                  >
+                </CopyValue>
+                <span v-else class="text-gray-400">无</span>
+              </div>
+              <div>
+                <span class="user-info-label">邀请人数：</span>
+                <ElButton
+                  v-if="Number(s.row.invite_count ?? 0) > 0"
+                  link
+                  type="primary"
+                  class="user-parse-link"
+                  @click="openInvitees(s.row)"
+                  ><strong class="promotion-count">{{ s.row.invite_count }}</strong>
+                  人</ElButton
+                >
+                <strong v-else class="promotion-count-zero">0</strong>
               </div>
             </div>
             <div v-else-if="key === 'ip_info'" class="user-info-lines">
@@ -3261,7 +3447,9 @@ watch(
             ><span
               v-else
               :class="
-                key === 'balance_after'
+                key === 'processor'
+                  ? 'processor-tag processor-' + s.row.processor
+                  : key === 'balance_after'
                   ? 'point-balance'
                   : key === 'point_change'
                     ? changeClass(s.row[key])
@@ -3274,10 +3462,16 @@ watch(
 </ElTableColumn><ElTableColumn
           label="操作"
           fixed="right"
-          :class-name="kind === 'orders' ? 'order-actions-column' : undefined"
+          :class-name="
+            kind === 'orders'
+              ? 'order-actions-column'
+              : kind === 'users'
+                ? 'users-actions-column'
+                : undefined
+          "
           :width="
             kind === 'users'
-              ? 270
+              ? 140
               : task
                 ? 260
                 : kind === 'orders'
@@ -3390,54 +3584,43 @@ watch(
               @click="openEdit(s.row)"
             >
               编辑
-</ElButton><ElDropdown
+</ElButton><ElButton
+              v-if="kind === 'users' && access.accessCodes.includes('points:grant')"
+              link
+              type="primary"
+              :disabled="saving"
+              @click="openGrant(s.row)"
+            >
+              发放积分
+</ElButton><ElButton
+              v-if="kind === 'users' && access.accessCodes.includes('points:deduct')"
+              link
+              type="warning"
+              :disabled="saving"
+              @click="openDeduct(s.row)"
+            >
+              扣除积分
+</ElButton><ElButton
+              v-if="kind === 'users' && access.accessCodes.includes('membership:grant')"
+              link
+              type="success"
+              :disabled="saving"
+              @click="openGrant(s.row, 'membership')"
+            >
+              {{ s.row.is_vip ? '续费会员' : '开通会员' }}
+</ElButton><ElButton
               v-if="
                 kind === 'users' &&
-                ['points:grant', 'points:deduct', 'membership:grant'].some(
-                  (code) => access.accessCodes.includes(code),
-                )
+                s.row.is_vip &&
+                access.accessCodes.includes('membership:grant')
               "
-              trigger="click"
-              class="ml-3"
+              link
+              type="danger"
               :disabled="saving"
+              @click="cancelMembership(s.row)"
             >
-              <ElButton link type="primary" :disabled="saving">更多 ▾</ElButton>
-              <template #dropdown>
-                <ElDropdownMenu>
-                  <ElDropdownItem
-                    v-if="access.accessCodes.includes('points:grant')"
-                    :disabled="saving"
-                    @click="openGrant(s.row)"
-                  >
-                    发放积分
-                  </ElDropdownItem>
-                  <ElDropdownItem
-                    v-if="access.accessCodes.includes('points:deduct')"
-                    :disabled="saving"
-                    @click="openDeduct(s.row)"
-                  >
-                    扣除积分
-                  </ElDropdownItem>
-                  <ElDropdownItem
-                    v-if="access.accessCodes.includes('membership:grant')"
-                    :disabled="saving"
-                    @click="openGrant(s.row, 'membership')"
-                  >
-                    {{ s.row.is_vip ? '续费会员' : '开通会员' }}
-                  </ElDropdownItem>
-                  <ElDropdownItem
-                    v-if="
-                      s.row.is_vip &&
-                      access.accessCodes.includes('membership:grant')
-                    "
-                    :disabled="saving"
-                    @click="cancelMembership(s.row)"
-                  >
-                    <span class="text-red-500">取消会员</span>
-                  </ElDropdownItem>
-                </ElDropdownMenu>
-              </template>
-            </ElDropdown>
+              取消会员
+</ElButton>
           </template>
         </ElTableColumn>
 </ElTable><ElPagination
@@ -3475,7 +3658,7 @@ watch(
     <ElDialog
       v-model="pointsOpen"
       title="积分流水"
-      width="min(1100px,94vw)"
+      width="min(1560px,96vw)"
       destroy-on-close
     >
       <template v-if="pointsOpen">
@@ -3516,6 +3699,7 @@ watch(
           <ElTableColumn
             v-for="field in [
               'source_label',
+              'remark',
               'balance_before',
               'point_change',
               'balance_after',
@@ -3524,11 +3708,27 @@ watch(
             :key="field"
             :label="field === 'source_label' ? '积分来源／用途' : labels[field]"
             :min-width="
-              field === 'created' ? 180 : field === 'source_label' ? 180 : 120
+              field === 'created'
+                ? 180
+                : field === 'source_label'
+                  ? 180
+                  : field === 'remark'
+                    ? 220
+                    : 120
             "
+            show-overflow-tooltip
           >
             <template #default="{ row }">
+              <RouterLink
+                v-if="field === 'source_label' && canPointFeatureLink(row)"
+                :to="pointFeatureLocation(row)"
+                class="user-parse-link"
+                :class="sourceClass(row)"
+                @click.stop
+                >{{ show(field, row[field], row) }}</RouterLink
+              >
               <span
+                v-else
                 :class="
                   field === 'balance_after'
                     ? 'point-balance'
@@ -4319,6 +4519,33 @@ watch(
         <ElFormItem label="用户">
           <ElInput :model-value="editForm.openid" disabled />
         </ElFormItem>
+        <ElFormItem label="头像">
+          <div class="edit-avatar-row">
+            <ElAvatar :size="56" :src="editAvatarPreview || editingAvatarUrl">
+              用户
+            </ElAvatar>
+            <div>
+              <label class="edit-avatar-pick">
+                {{ editAvatarFile ? '重新选择' : '选择图片' }}
+                <input
+                  type="file"
+                  accept="image/*"
+                  :disabled="editSaving"
+                  @change="chooseEditAvatar"
+                />
+              </label>
+              <div class="edit-avatar-hint">支持 JPG / PNG / WEBP，不超过 5MB</div>
+            </div>
+          </div>
+        </ElFormItem>
+        <ElFormItem label="昵称">
+          <ElInput
+            v-model="editForm.nickname"
+            maxlength="32"
+            show-word-limit
+            placeholder="留空表示不修改"
+          />
+        </ElFormItem>
         <ElFormItem label="用户状态">
           <ElSelect v-model="editForm.user_tier">
             <ElOption label="普通用户" value="normal" />
@@ -4357,6 +4584,43 @@ watch(
         </ElButton>
       </template>
     </ElDialog>
+    <ElDialog
+      v-model="inviteesOpen"
+      title="邀请的好友"
+      width="640px"
+      destroy-on-close
+    >
+      <div class="mb-3 text-sm text-gray-500">
+        共 {{ inviteesTotal }} 位好友 · 用户 {{ inviteesOwner }}
+      </div>
+      <ElTable
+        v-loading="inviteesLoading"
+        :data="inviteesRows"
+        border
+        stripe
+        max-height="420"
+        empty-text="暂无邀请记录"
+      >
+        <ElTableColumn prop="nickname" label="好友昵称" min-width="120">
+          <template #default="s">
+            {{ s.row.nickname || '未设置' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="好友 OpenId" min-width="200">
+          <template #default="s">
+            <CopyValue :value="s.row.invitee_openid" label="复制好友 OpenId" />
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="邀请奖励" width="100">
+          <template #default="s"> {{ s.row.rewarded_points ?? 0 }} 分 </template>
+        </ElTableColumn>
+        <ElTableColumn label="注册时间" width="160">
+          <template #default="s">
+            {{ formatInviteTime(s.row.created_at || s.row.created) }}
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </ElDialog>
     <LoginHistoryDialog
       v-model="loginHistoryOpen"
       :openid="loginHistoryOwner"
@@ -4384,8 +4648,49 @@ watch(
   gap: 2px 4px;
 }
 
+/* 用户列表操作按钮：两列网格对齐，按钮之间留出间距。 */
+:deep(.users-actions-column .cell) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  justify-items: stretch;
+  gap: 6px 12px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+:deep(.users-actions-column .el-button) {
+  margin-left: 0 !important;
+  padding: 0;
+  text-align: center;
+}
+
 .user-parse-link {
   text-underline-offset: 3px;
+}
+
+.edit-avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.edit-avatar-pick {
+  display: inline-block;
+  padding: 5px 12px;
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+  color: var(--el-color-primary);
+  cursor: pointer;
+}
+.edit-avatar-pick:hover {
+  border-color: var(--el-color-primary);
+}
+.edit-avatar-pick input {
+  display: none;
+}
+.edit-avatar-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .user-parse-link:hover,
@@ -4523,6 +4828,27 @@ watch(
   font-variant-numeric: tabular-nums;
 }
 
+.processor-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.processor-server {
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
+}
+.processor-wuhenai {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+.processor-tencent_mps {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+
 .ledger-user-info {
   display: flex;
   gap: 6px;
@@ -4566,6 +4892,37 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.promotion-info-lines {
+  font-size: 11px;
+  gap: 2px;
+  padding: 2px 0;
+}
+.promotion-info-lines > div {
+  white-space: nowrap;
+}
+.promotion-count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--el-color-primary);
+}
+.promotion-count-zero {
+  font-weight: 700;
+  color: var(--el-text-color-secondary);
+}
+/* 用户列表内容整体收紧到 11px，仅作用于该表体的单元格。 */
+.users-compact-table :deep(.el-table__body-wrapper .cell) {
+  font-size: 11px;
+  line-height: 1.45;
+}
+.users-compact-table :deep(.el-table__body-wrapper .el-button) {
+  font-size: 11px;
+}
+.users-compact-table :deep(.user-stat-list) {
+  font-size: 11px;
+}
+.users-compact-table :deep(.user-stat) {
+  font-size: 11px;
 }
 
 .user-stat {
