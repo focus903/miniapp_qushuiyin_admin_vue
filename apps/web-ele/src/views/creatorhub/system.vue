@@ -26,6 +26,8 @@ import {
   ElMessageBox,
   ElOption,
   ElPagination,
+  ElRadio,
+  ElRadioGroup,
   ElSelect,
   ElSwitch,
   ElTable,
@@ -774,7 +776,10 @@ watch(
                 >
                   <p v-if="child.code === 'audio_to_text'" class="mb-4 text-sm">
                     语音识别方式、模型与 API Key 请前往
-                    <RouterLink to="/creatorhub/ai-config" class="text-primary">
+                    <RouterLink
+                      to="/creatorhub/ai-config?tab=asr"
+                      class="text-primary"
+                    >
                       AI 服务配置 → ASR
                     </RouterLink>
                     设置。
@@ -903,11 +908,47 @@ watch(
                     </fieldset>
                   </div>
                   <div v-else class="config-grid">
+                    <div
+                      v-if="
+                        child.fields.some(
+                          (item) => item.key === 'videoTextUploadMode',
+                        )
+                      "
+                      class="upload-mode-split"
+                    >
+                      <div class="upload-mode-block">
+                        <div class="upload-mode-title">本地视频上传方式</div>
+                        <ElRadioGroup
+                          :model-value="String(config.videoTextUploadMode ?? 'server')"
+                          @update:model-value="
+                            (value) =>
+                              (config.videoTextUploadMode = String(value))
+                          "
+                        >
+                          <ElRadio value="server">上传到服务</ElRadio>
+                          <ElRadio value="cloud">上传到云存储</ElRadio>
+                        </ElRadioGroup>
+                        <p class="upload-mode-desc">
+                          上传到服务=视频经小程序接口传到本机服务器处理：服务器把视频本地解码成 16k 单声道音频，云端 ASR 走 WebSocket 流式推送、本地 ASR 用本机模型识别；同一视频（内容相同、识别配置相同）会复用已识别文案，不重复识别。
+                          <br />上传到云存储=小程序直传七牛云存储，服务器只接收文件地址并把公网地址交给云端 ASR（当前支持阿里云百炼），省掉中转流量与本地解码；该方式没有本地文件算内容指纹，不复用文案缓存。非百炼云端 ASR 仍按原有链路（服务器下载、本地解码后识别）。保存后新任务生效。
+                        </p>
+                      </div>
+                      <div class="upload-mode-vertical-line"></div>
+                      <div class="upload-mode-block">
+                        <div class="upload-mode-title">分享链接方式</div>
+                        <p class="upload-mode-desc">
+                          无需配置。用户在小程序粘贴分享链接，服务器解析后带平台请求头下载视频到缓存（平台视频有防盗链，只有服务器能带头拉取，下载这一步省不掉）。
+                          <br />阿里云百炼：把缓存的公网地址交给百炼异步转写，服务器不再把视频解码成音频流、也不再走 WebSocket 推流，省掉本地解码开销。
+                          <br />原有链路（非百炼云端 ASR、本地 ASR）：服务器先把视频本地解码成 16k 单声道音频，云端 ASR 通过 WebSocket 流式推送识别、本地 ASR 用本机模型识别；同一视频识别过会优先复用文案缓存，不重复下载。
+                        </p>
+                      </div>
+                    </div>
                     <AppConfigField
                       v-for="field in child.fields.filter(
                         (item) =>
                           visibleBusinessField(item.key) &&
-                          !slotKeys.has(item.key),
+                          !slotKeys.has(item.key) &&
+                          item.key !== 'videoTextUploadMode',
                       )"
                       :key="`${configGeneration}-${field.key}`"
                       :field="field"
@@ -1002,7 +1043,8 @@ watch(
                             size="small"
                             type="success"
                             effect="plain"
-                            >公众号图文</ElTag></span>
+                            >公众号图文</ElTag></span
+                        >
                         <span
                           v-if="field.key === 'wxTaskMessageState'"
                           class="ml-3 inline-flex items-center gap-2 text-sm"
@@ -1352,6 +1394,39 @@ watch(
 </template>
 
 <style scoped>
+.upload-mode-split {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+  padding: 2px 0 4px;
+}
+
+.upload-mode-block {
+  min-width: 0;
+}
+
+.upload-mode-title {
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--el-text-color-primary);
+}
+
+.upload-mode-vertical-line {
+  width: 1px;
+  background: var(--el-border-color);
+}
+
+.upload-mode-desc {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--el-text-color-secondary);
+}
+
 .config-section[data-config-group='audio_to_text'] {
   --heading-color: #1d4ed8;
   --heading-background: rgb(59 130 246 / 8%);

@@ -1009,6 +1009,7 @@ const columnMap: Record<string, string[]> = {
     'file_size',
   ],
   subtitle: [
+    'id',
     'openid',
     'nickname',
     'balance',
@@ -1025,6 +1026,7 @@ const columnMap: Record<string, string[]> = {
     'created',
   ],
   watermark: [
+    'id',
     'openid',
     'nickname',
     'balance',
@@ -1112,6 +1114,7 @@ const columns = computed(() => {
 });
 const task = computed(() => ['subtitle', 'watermark'].includes(kind.value));
 const taskColumnWidths: Record<string, number> = {
+  id: 260,
   nickname: 72,
   balance: 80,
   points_used: 80,
@@ -1127,6 +1130,9 @@ const taskColumnWidths: Record<string, number> = {
   error: 180,
   created: 140,
 };
+function columnLabel(key: string): string {
+  return task.value && key === 'id' ? '任务ID' : labels[key] || key;
+}
 const orderColumnWidths: Record<string, number> = {
   openid: 160,
   nickname: 90,
@@ -2145,7 +2151,7 @@ async function grantSave() {
     saving.value = false;
   }
 }
-/** 用户信息编辑弹窗：头像 / 昵称 / 用户等级 / 平台 / 备注 / 修改原因。 */
+/** 用户信息编辑弹窗：头像 / 昵称 / 用户等级 / 平台 / 备注。 */
 const editing = ref(false);
 const editSaving = ref(false);
 const editForm = ref({
@@ -2154,7 +2160,6 @@ const editForm = ref({
   platform: 'android',
   nickname: '',
   remark: '',
-  reason: '',
 });
 const editAvatarFile = ref<File | null>(null);
 const editAvatarPreview = ref('');
@@ -2173,7 +2178,6 @@ function openEdit(row: Row) {
         : 'android',
     nickname: String(row.nickname || ''),
     remark: String(row.remark || ''),
-    reason: '',
   };
   editing.value = true;
 }
@@ -2196,11 +2200,6 @@ function chooseEditAvatar(event: Event) {
 }
 async function editSave() {
   if (editSaving.value) return;
-  const reason = editForm.value.reason.trim();
-  if (!reason || reason.length > 200) {
-    ElMessage.warning('请填写1至200字修改原因');
-    return;
-  }
   const nickname = editForm.value.nickname.trim();
   if (nickname.length > 32) {
     ElMessage.warning('昵称不能超过32个字符');
@@ -2212,7 +2211,6 @@ async function editSave() {
     if (editAvatarFile.value) {
       const form = new FormData();
       form.append('image', editAvatarFile.value);
-      form.append('reason', reason);
       await requestClient.post(`/users/${openid}/avatar`, form, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
@@ -2222,7 +2220,6 @@ async function editSave() {
       platform: editForm.value.platform,
       nickname,
       remark: editForm.value.remark,
-      reason,
     });
     editing.value = false;
     ElMessage.success('用户信息已更新');
@@ -2913,7 +2910,7 @@ watch(
 </ElTableColumn><ElTableColumn
           v-for="key in columns"
           :key="key"
-          :label="labels[key]"
+          :label="columnLabel(key)"
           :width="
             kind === 'orders' || task
               ? undefined
@@ -2992,7 +2989,7 @@ watch(
                   <p class="mt-2">{{ modeHelp('direct') }}</p>
                 </div>
 </template><span class="cursor-help" tabindex="0">{{ labels[key] }} ⓘ</span>
-</ElTooltip><span v-else>{{ labels[key] }}</span>
+</ElTooltip><span v-else>{{ columnLabel(key) }}</span>
 </template><template #default="s">
             <div v-if="key === 'ledger_user_info'" class="ledger-user-info">
               <CopyValue :value="s.row.openid" label="复制用户 OpenId" /><span
@@ -4563,14 +4560,6 @@ watch(
             v-model="editForm.remark"
             type="textarea"
             maxlength="500"
-            show-word-limit
-          />
-        </ElFormItem>
-        <ElFormItem label="修改原因（必填，1~200字）">
-          <ElInput
-            v-model="editForm.reason"
-            type="textarea"
-            maxlength="200"
             show-word-limit
           />
         </ElFormItem>

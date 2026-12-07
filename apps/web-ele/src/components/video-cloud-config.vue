@@ -188,9 +188,10 @@ function billingTime(timestamp?: number) {
 async function loadBilling(page: number) {
   billingLoading.value = true;
   try {
+    const timeStop = Math.floor(Date.now() / 1000);
     const data = await requestClient.post<BillingResult>(
       '/system/video-cloud-config/wuhenai-billings',
-      { page_index: page },
+      { page_index: page, time_start: timeStop - 90 * 86400, time_stop: timeStop },
       { timeout: 30_000 },
     );
     billingPage.value = page;

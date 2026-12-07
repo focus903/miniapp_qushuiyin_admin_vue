@@ -89,7 +89,7 @@ const localGuideRows=[
  {business:'模型与工具（非用户文件）',path:'models/、tools/lama、tools/realesrgan*',files:'ASR、去水印、超分模型与运行时',clean:'长期保留，勿手动删除'},
 ];
 const localGuideNoFiles=[
- '去水印/去字幕配置为「上传到云端」且由节点处理时，服务端不下载原片、不保存结果，本地只有空任务目录和 metadata.json。',
+ '去水印/去字幕配置为「上传到云存储」且由节点处理时，服务端不下载原片、不保存结果，本地只有空任务目录和 metadata.json。',
  '分享链接解析命中缓存时只登记云对象 key，本地不留视频；图集图片只登记源站地址，不下载。',
  '各类 .lock、scheduled-task-locks/、cookies/、douyin-browser/ 等为内部运行状态文件，不在此表内，请勿手动删除。',
 ];
@@ -105,7 +105,7 @@ const qiniuRegions=[
 ];
 const qiniuRegionTip='七牛云区域代码（保存的仍是 z0/z1/z2 等值）：\n'+qiniuRegions.map(r=>`${r.label}`).join('\n')+'\n上传域名会按区域自动推导；改完下次签发凭证即生效。';
 const qiniuUploadTip='七牛云上传地址：\n留空时按「区域」自动推导上传域名，例如 z2 → https://up-z2.qiniup.com。\n显式填写的上传地址优先级最高，会盖掉区域推导；换区域时请同步修改或清空。\n改完无需重启，下次签发凭证即生效。';
-const qiniuS3Tip='S3 兼容直传（无痕AI 专用）：\n用于「上传方式 = 上传到云端」的任务——无痕AI 处理完直接把结果 PUT 到该空间，主站不接收、不中转，播放走签名地址，不占服务器出方向带宽。\n未配置或不支持时结果退回主站回传：主站要自己收文件，用户下载还会占满出方向带宽（3Mbps 下 30MB 约 80 秒）。\n按存储厂家自动匹配端点与区域：七牛已支持，阿里云 OSS / 腾讯云 COS 接入后同样生效。保存本桶时会自动探测并写入，失败请检查 AK/SK 与桶名。';
+const qiniuS3Tip='S3 兼容直传（无痕AI 专用）：\n用于「上传方式 = 上传到云存储」的任务——无痕AI 处理完直接把结果 PUT 到该空间，主站不接收、不中转，播放走签名地址，不占服务器出方向带宽。\n未配置或不支持时结果退回主站回传：主站要自己收文件，用户下载还会占满出方向带宽（3Mbps 下 30MB 约 80 秒）。\n按存储厂家自动匹配端点与区域：七牛已支持，阿里云 OSS / 腾讯云 COS 接入后同样生效。保存本桶时会自动探测并写入，失败请检查 AK/SK 与桶名。';
 function uploadSourceLabel(value: unknown){ return ({configured:'（指定）',region:'（区域推导）',default:'（默认）'} as Row)[String(value)]||''; }
 function columnMinWidth(column: string){
  if(resource.value==='buckets')return ({name:120,code:120,provider:100,bucket:130,region:110,s3_region:150,domain:220,upload_url:240,enabled:76,is_default:84} as Row)[column]||100;
