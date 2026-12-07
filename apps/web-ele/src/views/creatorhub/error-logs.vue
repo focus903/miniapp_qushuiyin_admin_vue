@@ -704,7 +704,9 @@ onMounted(load);
                 ? '解析失败'
                 : row.source === 'task'
                   ? '后台任务'
-                  : row.method
+                  : row.source === 'cache'
+                    ? '缓存降级'
+                    : row.method
             }}
           </template>
         </ElTableColumn>
