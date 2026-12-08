@@ -17,6 +17,7 @@ import {
   ElMessage,
   ElMessageBox,
   ElOption,
+  ElOptionGroup,
   ElPagination,
   ElSelect,
   ElTable,
@@ -94,9 +95,10 @@ const page = ref(1);
 const keyword = ref('');
 const openid = ref('');
 const path = ref('');
+// 路径下拉的数据源：后端按最近 7 天真实数据聚合，避免手记接口字符串。
+const pathOptions = ref<{ count: number; path: string; source: string }[]>([]);
 const status = ref<number>();
-const level = ref('');
-const dates = ref<[Date, Date]>();
+const level = ref('');const dates = ref<[Date, Date]>();
 const busy = ref(false);
 const error = ref('');
 const health = ref<Health>();
@@ -278,6 +280,36 @@ async function clearLogs() {
     deleting.value = false;
   }
 }
+const PATH_SOURCE_LABELS: Record<string, string> = {
+  http: '接口请求',
+  parse: '解析失败',
+  task: '后台任务',
+};
+const pathGroups = computed(() => {
+  const groups: { items: typeof pathOptions.value; label: string }[] = [];
+  for (const [source, label] of Object.entries(PATH_SOURCE_LABELS)) {
+    const items = pathOptions.value.filter((item) => item.source === source);
+    if (items.length > 0) groups.push({ label, items });
+  }
+  const rest = pathOptions.value.filter(
+    (item) => !(item.source in PATH_SOURCE_LABELS),
+  );
+  if (rest.length > 0) groups.push({ label: '其他', items: rest });
+  return groups;
+});
+
+async function loadPaths() {
+  try {
+    const result = await requestClient.get<{
+      items: { count: number; path: string; source: string }[];
+    }>('/system/error-logs/paths', { params: { days: 7 } });
+    pathOptions.value = result.items ?? [];
+  } catch {
+    // 下拉数据源失败不影响列表本身：allow-create 让用户仍能手输路径。
+    pathOptions.value = [];
+  }
+}
+
 async function load() {
   clearSelection();
   const current = ++generation;
@@ -566,7 +598,10 @@ watch(fileKeyword, clearFileSelection);
 watch(activeTab, (value) => {
   if (value === 'files' && !files.value.length && !fileError.value) loadFiles();
 });
-onMounted(load);
+onMounted(() => {
+  load();
+  loadPaths();
+});
 </script>
 
 <template>
@@ -610,13 +645,38 @@ onMounted(load);
           aria-label="OpenID"
           @keyup.enter="search"
         />
-        <ElInput
+        <ElSelect
           v-model="path"
           placeholder="接口路径或任务类型"
           clearable
+          filterable
+          allow-create
+          default-first-option
+          :reserve-keyword="false"
           aria-label="接口路径"
-          @keyup.enter="search"
-        />
+          class="path-select"
+          @change="search"
+        >
+          <ElOptionGroup
+            v-for="group in pathGroups"
+            :key="group.label"
+            :label="group.label"
+          >
+            <ElOption
+              v-for="item in group.items"
+              :key="`${item.source}:${item.path}`"
+              :label="item.path"
+              :value="item.path"
+            >
+              <span class="path-option">
+                <span class="path-name">{{ item.path }}</span>
+                <span class="path-count">{{
+                  item.count > 0 ? `${item.count} 条` : '无记录'
+                }}</span>
+              </span>
+            </ElOption>
+          </ElOptionGroup>
+        </ElSelect>
         <ElInputNumber
           v-model="status"
           :min="400"
@@ -1075,6 +1135,30 @@ onMounted(load);
 
 .filters > :deep(.el-select) {
   width: 190px;
+}
+
+.filters > :deep(.el-select.path-select) {
+  width: 320px;
+}
+
+.path-option {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.path-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path-count {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .filters > :deep(.el-input-number) {
