@@ -208,21 +208,24 @@ const AD_FIELD_HINTS: Record<string, string> = {
   videoNotesAdId:
     '视频笔记页面底部展示的原生模板广告位 ID（adunit- 开头，模板建议 20:7 横幅卡片）；由「显示视频笔记页广告」开关控制是否展示，可留空。',
 };
-/** 广告类型标签只显示在广告位 ID 标题旁，开关不再重复。 */
-const AD_TYPE_LABELS: Record<string, string> = {
-  videoAdId: '原生模板广告',
-  watermarkAdId: '原生模板广告',
-  subtitleAdId: '原生模板广告',
-  videoNotesAdId: '原生模板广告',
-  extractTextAdId: '原生模板广告',
-  md5AdId: '原生模板广告',
-  imageWatermarkAdId: '原生模板广告',
-  largeImageAdId: '原生模板广告',
-  awardAdId: '激励视频广告',
+/** 广告类型标签只显示在广告位 ID 标题旁，开关不再重复。文案与配色同源，新增字段时不会漏配颜色。 */
+type AdTone = 'native' | 'interstitial' | 'reward';
+const AD_TYPE_LABELS: Record<string, { text: string; tone: AdTone }> = {
+  videoAdId: { text: '原生模板广告', tone: 'native' },
+  watermarkAdId: { text: '原生模板广告', tone: 'native' },
+  subtitleAdId: { text: '原生模板广告', tone: 'native' },
+  videoNotesAdId: { text: '原生模板广告', tone: 'native' },
+  extractTextAdId: { text: '原生模板广告', tone: 'native' },
+  md5AdId: { text: '原生模板广告', tone: 'native' },
+  imageWatermarkAdId: { text: '原生模板广告', tone: 'native' },
+  largeImageAdId: { text: '原生模板广告', tone: 'native' },
+  resultAdId: { text: '插屏广告', tone: 'interstitial' },
+  awardAdId: { text: '激励视频广告', tone: 'reward' },
 };
 const PAYMENT_AD_HINT =
   '需在微信后台加：微信公众平台 → 流量主 → 广告管理 → 支付订单详情页广告位设置，开启开关即可。无需小程序代码，也没有广告位 ID；仅对微信支付普通商户模式的交易订单生效。';
-const AD_ROW_PAIRS: [string, string][] = [
+// 每行：广告位 ID、开关，以及可选的第三个字段（如插屏展示间隔，紧跟开关旁）。
+const AD_ROW_PAIRS: [string, string, string?][] = [
   ['videoAdId', 'showHomeAd'],
   ['watermarkAdId', 'showWatermarkAd'],
   ['subtitleAdId', 'showSubtitleAd'],
@@ -231,17 +234,19 @@ const AD_ROW_PAIRS: [string, string][] = [
   ['md5AdId', 'showMd5Ad'],
   ['imageWatermarkAdId', 'showImageWatermarkAd'],
   ['largeImageAdId', 'showLargeImageAd'],
+  ['resultAdId', 'showResultAd', 'resultAdIntervalSeconds'],
 ];
 function adRows(group: ConfigSection): ConfigField[][] {
   const byKey = new Map(group.fields.map((field) => [field.key, field]));
   const rows: ConfigField[][] = [];
-  for (const [idKey, switchKey] of AD_ROW_PAIRS) {
-    const pair = [byKey.get(idKey), byKey.get(switchKey)].filter(
+  for (const [idKey, switchKey, extraKey] of AD_ROW_PAIRS) {
+    const pair = [byKey.get(idKey), byKey.get(switchKey), extraKey ? byKey.get(extraKey) : undefined].filter(
       (field): field is ConfigField => !!field,
     );
     if (pair.length) rows.push(pair);
     byKey.delete(idKey);
     byKey.delete(switchKey);
+    if (extraKey) byKey.delete(extraKey);
   }
   for (const field of byKey.values()) rows.push([field]);
   return rows;
@@ -522,7 +527,7 @@ watch(
                   v-for="(row, rowIndex) in adRows(group)"
                   :key="`ad-row-${configGeneration}-${rowIndex}`"
                   class="ad-config-row"
-                  :class="{ 'ad-config-row--single': row.length === 1 }"
+                  :class="{ 'ad-config-row--single': row.length === 1, 'ad-config-row--triple': row.length === 3 }"
                 >
                   <AppConfigField
                     v-for="field in row"
@@ -543,8 +548,9 @@ watch(
                         <span
                           v-if="AD_TYPE_LABELS[field.key]"
                           class="ad-type-tag"
+                          :class="`ad-type-tag--${AD_TYPE_LABELS[field.key].tone}`"
                         >
-                          {{ AD_TYPE_LABELS[field.key] }}
+                          {{ AD_TYPE_LABELS[field.key].text }}
                         </span>
                         <ElTooltip
                           v-if="field.description || AD_FIELD_HINTS[field.key]"
@@ -1517,6 +1523,14 @@ watch(
   max-width: 100%;
 }
 
+/* 解析结果页一行三个字段（ID、开关、间隔），等比缩小以放进 900px 容器。 */
+.ad-config-row--triple .ad-config-field.ad-config-field {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  max-width: none;
+}
+
 .ad-config-field .config-field,
 .ad-config-field .config-description {
   max-width: 100%;
@@ -1637,10 +1651,23 @@ watch(
   padding: 1px 6px;
   font-size: 11px;
   line-height: 1.6;
-  color: var(--el-color-primary);
   white-space: nowrap;
-  background: var(--el-color-primary-light-9);
   border-radius: 4px;
+}
+
+.ad-type-tag--native {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.ad-type-tag--interstitial {
+  color: var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
+}
+
+.ad-type-tag--reward {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
 }
 
 .ad-payment-row {

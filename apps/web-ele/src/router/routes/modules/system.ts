@@ -129,6 +129,17 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/creatorhub/faqs',
+    name: 'CreatorHubFaqs',
+    component: () => import('#/views/creatorhub/faqs.vue'),
+    meta: {
+      title: '常见问题',
+      resource: 'faqs',
+      permission: 'app-config:read',
+      icon: 'lucide:circle-help',
+    },
+  },
+  {
     path: '/creatorhub/app-config',
     name: 'CreatorHubAppConfig',
     component: () => import('#/views/creatorhub/system.vue'),

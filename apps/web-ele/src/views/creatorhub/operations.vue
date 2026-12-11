@@ -1061,7 +1061,6 @@ const columnMap: Record<string, string[]> = {
     'amount_fen',
     'wx_order_id',
     'platform',
-    'refund_fen',
     'points',
     'created',
   ],
@@ -2746,7 +2745,7 @@ watch(
     </template>
     <ElCard v-else>
       <ElPagination
-        v-if="kind === 'users'"
+        v-if="kind === 'users' || kind === 'parses'"
         v-model:current-page="page"
         v-model:page-size="size"
         class="mb-4"
