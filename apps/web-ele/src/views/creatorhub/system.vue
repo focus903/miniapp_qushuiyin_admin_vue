@@ -236,20 +236,38 @@ const AD_ROW_PAIRS: [string, string, string?][] = [
   ['largeImageAdId', 'showLargeImageAd'],
   ['resultAdId', 'showResultAd', 'resultAdIntervalSeconds'],
 ];
-function adRows(group: ConfigSection): ConfigField[][] {
+// 每个广告功能一个块，块左边框按序取色，便于快速区分不同功能。
+const AD_BLOCK_COLORS = [
+  '#409eff', '#67c23a', '#e6a23c', '#f56c6c', '#909399',
+  '#b37feb', '#13c2c2', '#fa8c16', '#eb2f96', '#2f54eb',
+];
+interface AdBlock { key: string; rows: ConfigField[][] }
+function adBlocks(group: ConfigSection): AdBlock[] {
   const byKey = new Map(group.fields.map((field) => [field.key, field]));
-  const rows: ConfigField[][] = [];
+  const blocks: AdBlock[] = [];
   for (const [idKey, switchKey, extraKey] of AD_ROW_PAIRS) {
     const pair = [byKey.get(idKey), byKey.get(switchKey), extraKey ? byKey.get(extraKey) : undefined].filter(
       (field): field is ConfigField => !!field,
     );
-    if (pair.length) rows.push(pair);
+    if (pair.length) blocks.push({ key: idKey, rows: [pair] });
     byKey.delete(idKey);
     byKey.delete(switchKey);
     if (extraKey) byKey.delete(extraKey);
   }
-  for (const field of byKey.values()) rows.push([field]);
-  return rows;
+  // 解析插屏的投放人群/次数门槛并入同一块，视觉上连成一体。
+  const resultBlock = blocks.find((block) => block.key === 'resultAdId');
+  for (const key of ['resultAdMode', 'resultAdMinParseCount']) {
+    const field = byKey.get(key);
+    if (field && resultBlock) {
+      resultBlock.rows.push([field]);
+      byKey.delete(key);
+    }
+  }
+  for (const field of byKey.values()) blocks.push({ key: field.key, rows: [[field]] });
+  return blocks;
+}
+function adBlockColor(index: number): string {
+  return AD_BLOCK_COLORS[index % AD_BLOCK_COLORS.length];
 }
 const invalidFields = ref<Record<string, boolean>>({});
 async function load() {
@@ -524,7 +542,13 @@ watch(
                 </div>
                 <div class="ad-config-rows">
                 <div
-                  v-for="(row, rowIndex) in adRows(group)"
+                  v-for="(block, blockIndex) in adBlocks(group)"
+                  :key="`ad-block-${configGeneration}-${block.key}`"
+                  class="ad-config-block"
+                  :style="{ borderLeftColor: adBlockColor(blockIndex) }"
+                >
+                <div
+                  v-for="(row, rowIndex) in block.rows"
                   :key="`ad-row-${configGeneration}-${rowIndex}`"
                   class="ad-config-row"
                   :class="{ 'ad-config-row--single': row.length === 1, 'ad-config-row--triple': row.length === 3 }"
@@ -573,6 +597,7 @@ watch(
                       </span>
                     </template>
                   </AppConfigField>
+                </div>
                 </div>
                 </div>
                 <div class="ad-config-row ad-config-row--single ad-payment-row">
@@ -1490,21 +1515,30 @@ watch(
   display: none;
 }
 
+/* 每个广告功能一个块：左侧彩色边框用于区分功能，块内不再用横线分隔。 */
+.ad-config-block {
+  border: 1px solid var(--el-border-color-lighter);
+  border-left: 4px solid var(--el-color-primary);
+  border-radius: 6px;
+  padding: 6px 14px;
+  margin-bottom: 12px;
+  background: var(--el-fill-color-blank);
+}
+
 .ad-config-row {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   gap: 12px 32px;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: 10px 0;
 }
 
 .ad-config-row:first-child {
-  padding-top: 14px;
+  padding-top: 10px;
 }
 
 .ad-config-row:last-child {
-  border-bottom: none;
+  padding-bottom: 10px;
 }
 
 /* ID 输入框与开关等宽并排，避免长描述把开关挤到下一行。 */

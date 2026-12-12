@@ -2068,6 +2068,183 @@ async function operate(row: Row, action: 'cancel' | 'retry') {
     busy.value = false;
   }
 }
+// 查看云端上游（无痕AI）任务状态：弹窗展示，只读。
+const providerStatusOpen = ref(false);
+const providerStatusLoading = ref(false);
+const providerStatus = ref<{
+  supported: boolean;
+  status: string;
+  statusLabel: string;
+  progress: number;
+  description: string;
+  submitted: boolean;
+  uploadFallback: boolean;
+  downloadUrl: string;
+  resultOnCloud: boolean;
+  localResultReady: boolean;
+  chargeStatus: 'none' | 'committed' | 'reserved' | 'missing' | 'unknown';
+  autoRescueNote: string;
+} | null>(null);
+const providerStatusRow = ref<Row | null>(null);
+async function openProviderStatus(row: Row) {
+  providerStatusRow.value = row;
+  rescueResult.value = null;
+  markFailedResult.value = null;
+  reuploadResult.value = null;
+  providerStatus.value = null;
+  providerStatusOpen.value = true;
+  providerStatusLoading.value = true;
+  try {
+    providerStatus.value = await requestClient.get<typeof providerStatus.value>(
+      `/operations/tasks/${kind.value}/${row.id}/provider-status`,
+    );
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : '状态查询失败，请稍后重试',
+    );
+  } finally {
+    providerStatusLoading.value = false;
+  }
+}
+
+// 补单：上游 success 但结果未回传时，探测下载地址并拉回结果补成功（扣用户积分）。
+const rescueBusy = ref(false);
+const rescueResult = ref<{
+  ok: boolean;
+  status: string;
+  probe: { reachable: boolean; size: number; note: string };
+  size: number;
+  cloud: boolean;
+  charged: boolean;
+  message: string;
+} | null>(null);
+async function rescueTask() {
+  const row = providerStatusRow.value;
+  if (!row || rescueBusy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '补单会尝试从无痕AI拉取已处理完成的结果并恢复为成功，恢复后按正常成功扣除用户积分。确认补单？',
+      '补单确认',
+      { type: 'warning' },
+    );
+    const { value } = await ElMessageBox.prompt('请输入补单原因', '操作原因', {
+      inputValidator: (v) => !!v?.trim() || '请填写原因',
+    });
+    rescueBusy.value = true;
+    rescueResult.value = await requestClient.post<typeof rescueResult.value>(
+      `/operations/tasks/${kind.value}/${row.id}/rescue`,
+      { reason: value },
+    );
+    if (rescueResult.value?.ok) {
+      ElMessage.success(rescueResult.value.message || '补单成功');
+      void load();
+    } else {
+      ElMessage.warning(rescueResult.value?.message || '补单未完成');
+    }
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close')
+      ElMessage.error(error instanceof Error ? error.message : '补单失败，请稍后重试');
+  } finally {
+    rescueBusy.value = false;
+  }
+}
+// 补传到七牛：已完成任务的结果留在本地时，把本地结果上传到原七牛 key 并改为云端下发。
+const reuploadBusy = ref(false);
+const reuploadResult = ref<{ ok: boolean; resultKey: string; size: number; message: string } | null>(null);
+async function reuploadTask() {
+  const row = providerStatusRow.value;
+  if (!row || reuploadBusy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '将把服务器本地的结果文件上传到七牛，之后按云端地址下发。确认补传？',
+      '补传到七牛确认',
+      { type: 'warning' },
+    );
+    const { value } = await ElMessageBox.prompt('请输入操作原因', '操作原因', {
+      inputValidator: (v) => !!v?.trim() || '请填写原因',
+    });
+    reuploadBusy.value = true;
+    reuploadResult.value = await requestClient.post<typeof reuploadResult.value>(
+      `/operations/tasks/${kind.value}/${row.id}/reupload`,
+      { reason: value },
+    );
+    ElMessage.success(reuploadResult.value?.message || '补传成功');
+    void load();
+    void openProviderStatus(row);
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close')
+      ElMessage.error(error instanceof Error ? error.message : '补传失败，请稍后重试');
+  } finally {
+    reuploadBusy.value = false;
+  }
+}
+// 标记失败：管理员手动把卡住的任务判失败并释放冻结积分（决定权在管理员，不再自动超时判失败）。
+const markFailedBusy = ref(false);
+const markFailedResult = ref<{ ok: boolean; released: boolean; message: string } | null>(null);
+async function markFailedTask() {
+  const row = providerStatusRow.value;
+  if (!row || markFailedBusy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '标记失败后任务不可恢复，将释放该用户为此任务冻结的积分。确认标记失败？',
+      '标记失败确认',
+      { type: 'warning' },
+    );
+    const { value } = await ElMessageBox.prompt('请输入操作原因', '操作原因', {
+      inputValidator: (v) => !!v?.trim() || '请填写原因',
+    });
+    markFailedBusy.value = true;
+    markFailedResult.value = await requestClient.post<typeof markFailedResult.value>(
+      `/operations/tasks/${kind.value}/${row.id}/mark-failed`,
+      { reason: value },
+    );
+    if (markFailedResult.value?.ok) {
+      ElMessage.success(markFailedResult.value.message || '已标记失败');
+      void load();
+    } else {
+      ElMessage.warning(markFailedResult.value?.message || '操作未完成');
+    }
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close')
+      ElMessage.error(error instanceof Error ? error.message : '标记失败失败，请稍后重试');
+  } finally {
+    markFailedBusy.value = false;
+  }
+}
+// 补扣积分：任务已成功但积分未扣除时，管理员手动补扣（幂等，已扣则跳过）。
+const settleChargeBusy = ref(false);
+const settleChargeResult = ref<{ ok: boolean; charged: boolean; message: string } | null>(null);
+async function settleChargeTask() {
+  const row = providerStatusRow.value;
+  if (!row || settleChargeBusy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '将按成功结算该任务的积分冻结（已扣过则自动跳过，不会重复扣）。确认补扣？',
+      '补扣积分确认',
+      { type: 'warning' },
+    );
+    const { value } = await ElMessageBox.prompt('请输入操作原因', '操作原因', {
+      inputValidator: (v) => !!v?.trim() || '请填写原因',
+    });
+    settleChargeBusy.value = true;
+    settleChargeResult.value = await requestClient.post<typeof settleChargeResult.value>(
+      `/operations/tasks/${kind.value}/${row.id}/settle-charge`,
+      { reason: value },
+    );
+    if (settleChargeResult.value?.ok) {
+      ElMessage.success(settleChargeResult.value.message || '补扣成功');
+      void load();
+      void openProviderStatus(row);
+    } else {
+      ElMessage.warning(settleChargeResult.value?.message || '补扣未完成');
+    }
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close')
+      ElMessage.error(error instanceof Error ? error.message : '补扣失败，请稍后重试');
+  } finally {
+    settleChargeBusy.value = false;
+  }
+}
 const granting = ref(false);
 const grantType = ref('points');
 const plans = ref<Row[]>([]);
@@ -2163,6 +2340,27 @@ const editForm = ref({
 const editAvatarFile = ref<File | null>(null);
 const editAvatarPreview = ref('');
 const editingAvatarUrl = ref('');
+/** 用户列表直接切换「解析插屏」定向标记，独立于 user_tier（用户忠诚度）。 */
+const resultAdSaving = ref('');
+async function toggleResultAdTarget(row: Row, enabled: boolean) {
+  const openid = String(row.openid || '');
+  if (!openid || resultAdSaving.value === openid) return;
+  resultAdSaving.value = openid;
+  try {
+    await requestClient.put(
+      `/users/${encodeURIComponent(openid)}/result-ad-target`,
+      { enabled },
+    );
+    row.result_ad_target = enabled ? 1 : 0;
+    ElMessage.success(enabled ? '已开启解析插屏投放' : '已关闭解析插屏投放');
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : '操作失败，请刷新核对',
+    );
+  } finally {
+    resultAdSaving.value = '';
+  }
+}
 function openEdit(row: Row) {
   if (editAvatarPreview.value) URL.revokeObjectURL(editAvatarPreview.value);
   editAvatarFile.value = null;
@@ -2745,7 +2943,7 @@ watch(
     </template>
     <ElCard v-else>
       <ElPagination
-        v-if="kind === 'users' || kind === 'parses'"
+        v-if="['users', 'parses', 'subtitle', 'watermark'].includes(kind)"
         v-model:current-page="page"
         v-model:page-size="size"
         class="mb-4"
@@ -3145,6 +3343,16 @@ watch(
               <div>
                 <span class="user-info-label">平台：</span><span>{{ userPlatformLabel(s.row.platform) }}</span>
               </div>
+              <div v-if="kind === 'users' && access.accessCodes.includes('users:update')">
+                <span class="user-info-label">解析插屏投放：</span><ElSwitch
+                  :model-value="Boolean(s.row.result_ad_target)"
+                  :loading="resultAdSaving === String(s.row.openid)"
+                  inline-prompt
+                  active-text="开"
+                  inactive-text="关"
+                  @change="(val) => toggleResultAdTarget(s.row, Boolean(val))"
+                />
+              </div>
               <div>
                 <span class="user-info-label">备注：</span><span
                   class="user-info-value user-info-ellipsis"
@@ -3469,7 +3677,7 @@ watch(
             kind === 'users'
               ? 140
               : task
-                ? 260
+                ? 340
                 : kind === 'orders'
                   ? 110
                   : kind === 'parses' && trashed
@@ -3480,6 +3688,14 @@ watch(
           <template #default="s">
             <ElButton link type="primary" @click="open(s.row)">
               {{ task ? '详情 / 视频' : '详情' }}
+</ElButton><ElButton
+              v-if="task && [0, 1, 2].includes(Number(s.row.status)) && s.row.processor === 'wuhenai'"
+              link
+              type="warning"
+              :disabled="providerStatusLoading"
+              @click="openProviderStatus(s.row)"
+            >
+              查看状态
 </ElButton><ElButton
               v-if="canDeleteOrder && orderDeletable(s.row)"
               link
@@ -4573,6 +4789,170 @@ watch(
       </template>
     </ElDialog>
     <ElDialog
+      v-model="providerStatusOpen"
+      title="无痕AI 任务状态"
+      width="480px"
+      destroy-on-close
+    >
+      <div v-loading="providerStatusLoading" class="provider-status-body">
+        <template v-if="providerStatus">
+          <ElDescriptions :column="1" border>
+            <ElDescriptionsItem label="是否支持">
+              {{ providerStatus.supported ? '无痕AI 可查' : '不支持查询' }}
+            </ElDescriptionsItem>
+            <ElDescriptionsItem label="上游状态">
+              <ElTag
+                :type="
+                  providerStatus.status === 'success'
+                    ? 'success'
+                    : providerStatus.status === 'failed'
+                      ? 'danger'
+                      : 'warning'
+                "
+              >
+                {{ providerStatus.statusLabel || '—' }}
+              </ElTag>
+            </ElDescriptionsItem>
+            <ElDescriptionsItem label="进度">
+              {{ providerStatus.progress ?? 0 }}%
+            </ElDescriptionsItem>
+            <ElDescriptionsItem label="说明">
+              {{ providerStatus.description || '—' }}
+            </ElDescriptionsItem>
+            <ElDescriptionsItem label="已提交">
+              {{ providerStatus.submitted ? '是' : '否' }}
+            </ElDescriptionsItem>
+            <ElDescriptionsItem label="积分结算">
+              <ElTag
+                :type="
+                  providerStatus.chargeStatus === 'committed'
+                    ? 'success'
+                    : providerStatus.chargeStatus === 'reserved'
+                      ? 'warning'
+                      : 'danger'
+                "
+              >
+                {{
+                  providerStatus.chargeStatus === 'committed'
+                    ? '已扣除'
+                    : providerStatus.chargeStatus === 'reserved'
+                      ? '冻结中（未扣）'
+                      : providerStatus.chargeStatus === 'missing'
+                        ? '未扣除（流水缺失）'
+                        : providerStatus.chargeStatus === 'unknown'
+                          ? '查询异常'
+                          : '—'
+                }}
+              </ElTag>
+            </ElDescriptionsItem>
+            <ElDescriptionsItem v-if="providerStatus.autoRescueNote" label="自动补单">
+              <ElTag type="warning">{{ providerStatus.autoRescueNote }}</ElTag>
+            </ElDescriptionsItem>
+            <ElDescriptionsItem v-if="providerStatus.downloadUrl" label="无痕下载地址">
+              <ElLink
+                type="primary"
+                :href="providerStatus.downloadUrl"
+                target="_blank"
+                rel="noopener"
+              >
+                点击查看（临时签名地址）
+              </ElLink>
+            </ElDescriptionsItem>
+          </ElDescriptions>
+          <div
+            v-if="providerStatus.supported && providerStatus.status === 'success'"
+            class="provider-rescue-box"
+          >
+            <div class="provider-rescue-hint">
+              上游已完成，但结果可能未回传到云存储。可探测下载地址并补单恢复。
+            </div>
+            <div v-if="rescueResult" class="provider-rescue-result">
+              探测：{{ rescueResult.probe?.note || '—' }}
+              <span v-if="rescueResult.probe?.size">
+                （约 {{ Math.round(rescueResult.probe.size / 1024 / 1024) }} MB）
+              </span>
+              <br />
+              结论：{{ rescueResult.message }}
+            </div>
+            <ElButton
+              type="primary"
+              :loading="rescueBusy"
+              :disabled="rescueBusy"
+              @click="rescueTask"
+            >
+              {{ rescueBusy ? '补单中…' : '补单' }}
+            </ElButton>
+          </div>
+          <div
+            v-if="providerStatus.supported && Number(providerStatusRow?.status) === 1 && providerStatus.localResultReady && !providerStatus.resultOnCloud"
+            class="provider-reupload-box"
+          >
+            <div class="provider-rescue-hint">
+              任务已完成，但结果留在服务器本地、未上传到七牛。可补传到七牛，改用云端地址下发。
+            </div>
+            <div v-if="reuploadResult" class="provider-rescue-result">
+              结论：{{ reuploadResult.message }}
+            </div>
+            <ElButton
+              type="warning"
+              plain
+              :loading="reuploadBusy"
+              :disabled="reuploadBusy"
+              @click="reuploadTask"
+            >
+              {{ reuploadBusy ? '补传中…' : '补传到七牛' }}
+            </ElButton>
+          </div>
+          <div
+            v-if="providerStatus.supported && providerStatusRow && Number(providerStatusRow.status) === 1 && providerStatus.chargeStatus !== 'committed' && providerStatus.chargeStatus !== 'none'"
+            class="provider-settle-charge-box"
+          >
+            <div class="provider-rescue-hint">
+              任务已完成，但积分未成功扣除（或仍为冻结）。为避免结果已交付却未扣积分，可手动补扣；已扣过会自动跳过。
+            </div>
+            <div v-if="settleChargeResult" class="provider-rescue-result">
+              结论：{{ settleChargeResult.message }}
+            </div>
+            <ElButton
+              type="danger"
+              plain
+              :loading="settleChargeBusy"
+              :disabled="settleChargeBusy"
+              @click="settleChargeTask"
+            >
+              {{ settleChargeBusy ? '补扣中…' : '补扣积分' }}
+            </ElButton>
+          </div>
+          <div
+            v-if="providerStatus.supported && providerStatusRow && Number(providerStatusRow.status) !== 1"
+            class="provider-mark-failed-box"
+          >
+            <div class="provider-rescue-hint">
+              结果迟迟未回传时由管理员决定是否判失败；标记失败会释放用户为此任务冻结的积分。
+            </div>
+            <div v-if="markFailedResult" class="provider-rescue-result">
+              结论：{{ markFailedResult.message }}
+            </div>
+            <ElButton
+              type="danger"
+              plain
+              :loading="markFailedBusy"
+              :disabled="markFailedBusy"
+              @click="markFailedTask"
+            >
+              {{ markFailedBusy ? '处理中…' : '标记失败' }}
+            </ElButton>
+          </div>
+        </template>
+        <div v-else-if="!providerStatusLoading" class="text-sm text-gray-500">
+          暂无状态数据
+        </div>
+      </div>
+      <template #footer>
+        <ElButton @click="providerStatusOpen = false">关闭</ElButton>
+      </template>
+    </ElDialog>
+    <ElDialog
       v-model="inviteesOpen"
       title="邀请的好友"
       width="640px"
@@ -4619,6 +4999,45 @@ watch(
 </template>
 
 <style scoped>
+.provider-rescue-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-left: 3px solid var(--el-color-warning);
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
+}
+.provider-rescue-hint {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  margin-bottom: 8px;
+}
+.provider-rescue-result {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.6;
+  margin-bottom: 10px;
+}
+.provider-mark-failed-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-left: 3px solid var(--el-color-danger);
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
+}
+.provider-settle-charge-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-left: 3px solid #f56c6c;
+  background: #fef0f0;
+  border-radius: 4px;
+}
+.provider-reupload-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-left: 3px solid var(--el-color-warning);
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
+}
 :deep(.order-paid-row > td.el-table__cell) {
   background-color: var(--el-color-success-light-9);
 }

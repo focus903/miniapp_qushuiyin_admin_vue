@@ -23,9 +23,10 @@ const uploading = ref(false);
 const previewOk = ref(true);
 const hint = ref('');
 
-// 空值表示使用内置占位图，允许保存；非空时才要求图片能加载。
+// 效果图片仅为展示增强：链接临时不可访问（防盗链、网络波动）也允许保存，
+// 否则隐藏 tab 的图片预览失败会写入全局 invalidFields，拦截其它 tab 的配置保存。
 function reportValid() {
-  emit('validityChange', !String(props.modelValue || '').trim() || previewOk.value);
+  emit('validityChange', true);
 }
 
 watch(
