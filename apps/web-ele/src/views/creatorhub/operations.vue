@@ -5020,6 +5020,9 @@ watch(
         <ElTableColumn label="邀请奖励" width="100">
           <template #default="s"> {{ s.row.rewarded_points ?? 0 }} 分 </template>
         </ElTableColumn>
+        <ElTableColumn label="好友余额" width="100">
+          <template #default="s"> {{ s.row.balance ?? 0 }} 分 </template>
+        </ElTableColumn>
         <ElTableColumn label="注册时间" width="160">
           <template #default="s">
             {{ formatInviteTime(s.row.created_at || s.row.created) }}
