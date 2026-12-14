@@ -24,6 +24,7 @@ import {
   ElMessageBox,
   ElOption,
   ElPagination,
+  ElProgress,
   ElSelect,
   ElSwitch,
   ElTable,
@@ -2134,6 +2135,9 @@ async function rescueTask() {
     rescueResult.value = await requestClient.post<typeof rescueResult.value>(
       `/operations/tasks/${kind.value}/${row.id}/rescue`,
       { reason: value },
+      // 补单可能要从无痕AI下载结果并上传七牛。生产上传带宽实测仅约 400KB/s，
+      // 上百 MB 文件需数分钟，放宽到 10 分钟避免前端提前断开（后端仍会继续）。
+      { timeout: 600000 },
     );
     if (rescueResult.value?.ok) {
       ElMessage.success(rescueResult.value.message || '补单成功');
@@ -2151,6 +2155,29 @@ async function rescueTask() {
 // 补传到七牛：已完成任务的结果留在本地时，把本地结果上传到原七牛 key 并改为云端下发。
 const reuploadBusy = ref(false);
 const reuploadResult = ref<{ ok: boolean; resultKey: string; size: number; message: string } | null>(null);
+// 补传进度反馈：接口是同步的、无法拿到真实百分比，用不确定进度条 + 已等待秒数，
+// 让用户明确知道"正在处理"，而不是只有一个不动的"补传中…"。
+const reuploadElapsed = ref(0);
+let reuploadTimer: ReturnType<typeof setInterval> | null = null;
+function startReuploadTimer() {
+  stopReuploadTimer();
+  reuploadElapsed.value = 0;
+  reuploadTimer = setInterval(() => {
+    reuploadElapsed.value += 1;
+  }, 1000);
+}
+function stopReuploadTimer() {
+  if (reuploadTimer !== null) {
+    clearInterval(reuploadTimer);
+    reuploadTimer = null;
+  }
+}
+onUnmounted(stopReuploadTimer);
+const reuploadElapsedText = computed(() => {
+  const s = reuploadElapsed.value;
+  if (s < 60) return `已等待 ${s} 秒`;
+  return `已等待 ${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+});
 async function reuploadTask() {
   const row = providerStatusRow.value;
   if (!row || reuploadBusy.value) return;
@@ -2164,9 +2191,13 @@ async function reuploadTask() {
       inputValidator: (v) => !!v?.trim() || '请填写原因',
     });
     reuploadBusy.value = true;
+    startReuploadTimer();
     reuploadResult.value = await requestClient.post<typeof reuploadResult.value>(
       `/operations/tasks/${kind.value}/${row.id}/reupload`,
       { reason: value },
+      // 补传要上传本地大文件到七牛。生产上传带宽实测仅约 400KB/s，
+      // 上百 MB 文件需数分钟，放宽到 10 分钟避免前端提前断开（后端仍会继续）。
+      { timeout: 600000 },
     );
     ElMessage.success(reuploadResult.value?.message || '补传成功');
     void load();
@@ -2176,6 +2207,7 @@ async function reuploadTask() {
       ElMessage.error(error instanceof Error ? error.message : '补传失败，请稍后重试');
   } finally {
     reuploadBusy.value = false;
+    stopReuploadTimer();
   }
 }
 // 标记失败：管理员手动把卡住的任务判失败并释放冻结积分（决定权在管理员，不再自动超时判失败）。
@@ -4893,6 +4925,12 @@ watch(
             <div v-if="reuploadResult" class="provider-rescue-result">
               结论：{{ reuploadResult.message }}
             </div>
+            <div v-if="reuploadBusy" class="provider-reupload-progress">
+              <ElProgress :percentage="0" :indeterminate="true" :stroke-width="8" />
+              <div class="provider-reupload-progress-hint">
+                正在上传结果文件到七牛… {{ reuploadElapsedText }}（大文件较慢，请勿关闭页面）
+              </div>
+            </div>
             <ElButton
               type="warning"
               plain
@@ -5037,6 +5075,14 @@ watch(
   border-left: 3px solid var(--el-color-warning);
   background: var(--el-fill-color-light);
   border-radius: 4px;
+}
+.provider-reupload-progress {
+  margin: 4px 0 10px;
+}
+.provider-reupload-progress-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 :deep(.order-paid-row > td.el-table__cell) {
   background-color: var(--el-color-success-light-9);
