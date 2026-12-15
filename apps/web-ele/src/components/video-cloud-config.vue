@@ -25,6 +25,8 @@ import {
   ElSelect,
   ElTable,
   ElTableColumn,
+  ElTag,
+  ElTooltip,
 } from 'element-plus';
 
 import { requestClient } from '#/api/request';
@@ -183,6 +185,16 @@ const billingTaskLabels: Record<string, string> = {
   upscale_vid: '视频增强',
   eraseObject_pic: '图片消除',
 };
+// 无痕AI处理方式的中文名与配色：全屏=蓝色，框选=橙色，未知=灰色。
+const billingMethodLabels: Record<string, string> = {
+  all_area: '全屏识别',
+  sel_area: '框选区域',
+};
+function billingMethodTag(method?: string): 'primary' | 'warning' | 'info' {
+  if (method === 'all_area') return 'primary';
+  if (method === 'sel_area') return 'warning';
+  return 'info';
+}
 function billingTime(timestamp?: number) {
   return timestamp ? new Date(timestamp * 1000).toLocaleString('zh-CN') : '—';
 }
@@ -637,6 +649,9 @@ onDeactivated(() => {
       top="6vh"
       destroy-on-close
     >
+      <p class="billing-hint">
+        账单由无痕AI生成，通常延迟约 1–3 天，最近几天的消耗可能尚未入账。「无痕消耗」是平台向无痕AI支付的积分成本，不是用户积分；「计费依据」是视频时长（秒）或图片张数。
+      </p>
       <ElTable v-loading="billingLoading" :data="billingItems" size="small" border>
         <ElTableColumn label="时间" width="170">
           <template #default="{ row }">{{ billingTime(row.create_at) }}</template>
@@ -644,14 +659,40 @@ onDeactivated(() => {
         <ElTableColumn label="类型" width="110">
           <template #default="{ row }">{{ billingTypeLabels[row.billing_type] || row.billing_type || '—' }}</template>
         </ElTableColumn>
-        <ElTableColumn label="积分" width="100" prop="credits" />
+        <ElTableColumn width="110">
+          <template #header>
+            <ElTooltip content="无痕AI账户的积分增减（负数为消耗）。这是平台向无痕AI支付的成本积分，不是小程序用户的积分。">
+              <span class="billing-head-hint">无痕消耗</span>
+            </ElTooltip>
+          </template>
+          <template #default="{ row }">{{ row.credits ?? '—' }}</template>
+        </ElTableColumn>
         <ElTableColumn label="任务类型" width="140">
           <template #default="{ row }">{{ billingTaskLabels[row.task_type] || row.task_type || '—' }}</template>
         </ElTableColumn>
-        <ElTableColumn label="任务ID" min-width="180" prop="task_id" show-overflow-tooltip />
+        <ElTableColumn label="任务ID" min-width="220">
+          <template #default="{ row }">
+            <CopyValue v-if="row.task_id" :value="row.task_id" label="复制任务ID" />
+            <span v-else>—</span>
+          </template>
+        </ElTableColumn>
         <ElTableColumn label="模型" width="150" prop="model" show-overflow-tooltip />
-        <ElTableColumn label="方式" width="110" prop="method" show-overflow-tooltip />
-        <ElTableColumn label="计费依据" width="100" prop="metering" />
+        <ElTableColumn label="处理方式" width="120">
+          <template #default="{ row }">
+            <ElTag v-if="row.method" :type="billingMethodTag(row.method)" size="small" effect="light">
+              {{ billingMethodLabels[row.method] || row.method }}
+            </ElTag>
+            <span v-else>—</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn width="110">
+          <template #header>
+            <ElTooltip content="无痕AI的计费依据：视频去水印/去字幕、视频消除为视频时长（秒），图片消除为张数。">
+              <span class="billing-head-hint">计费依据(秒)</span>
+            </ElTooltip>
+          </template>
+          <template #default="{ row }">{{ row.metering ?? '—' }}</template>
+        </ElTableColumn>
         <ElTableColumn label="时长（秒）" width="110">
           <template #default="{ row }">
             {{ row.duration ?? '—' }}
@@ -1255,5 +1296,17 @@ onDeactivated(() => {
   position: absolute;
   top: 4px;
   right: 6px;
+}
+
+.billing-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+
+.billing-head-hint {
+  cursor: help;
+  border-bottom: 1px dashed var(--el-border-color);
 }
 </style>

@@ -693,6 +693,7 @@ onMounted(() => {
           aria-label="日志级别"
           @change="search"
         >
+          <ElOption label="通知（NOTICE）" value="NOTICE" />
           <ElOption label="警告（WARNING）" value="WARNING" />
           <ElOption label="错误（ERROR）" value="ERROR" />
         </ElSelect>
@@ -747,14 +748,34 @@ onMounted(() => {
         </ElTableColumn>
         <ElTableColumn label="状态" width="90">
           <template #default="{ row }">
-            <ElTag :type="row.level === 'WARNING' ? 'warning' : 'danger'">
+            <ElTag
+              :type="
+                row.level === 'NOTICE'
+                  ? 'success'
+                  : row.level === 'WARNING'
+                    ? 'warning'
+                    : 'danger'
+              "
+            >
               {{ row.status }}
             </ElTag>
           </template>
         </ElTableColumn>
         <ElTableColumn label="级别" width="105">
           <template #default="{ row }">
-            {{ row.level || 'ERROR' }}
+            <ElTag
+              :type="
+                (row.level || 'ERROR') === 'NOTICE'
+                  ? 'info'
+                  : (row.level || 'ERROR') === 'WARNING'
+                    ? 'warning'
+                    : 'danger'
+              "
+              size="small"
+              effect="light"
+            >
+              {{ row.level || 'ERROR' }}
+            </ElTag>
           </template>
         </ElTableColumn>
         <ElTableColumn label="来源" width="100">
