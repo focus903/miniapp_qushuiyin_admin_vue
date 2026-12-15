@@ -18,6 +18,7 @@ import {
   ElInput,
   ElInputNumber,
   ElMessage,
+  ElMessageBox,
   ElOption,
   ElRadio,
   ElRadioGroup,
@@ -206,6 +207,46 @@ async function loadBilling(page: number) {
 function openBilling() {
   billingOpen.value = true;
   void loadBilling(1);
+}
+
+type BackfillResult = {
+  billing_rows: number;
+  consume_rows: number;
+  truncated: boolean;
+  video_subtitle_tasks: number;
+  video_watermark_tasks: number;
+};
+const backfilling = ref(false);
+async function backfillBilling() {
+  if (backfilling.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '将按账单把最近 90 天的无痕AI消耗回填到视频任务，补齐「无痕消耗/计费依据/回调进度」三列。仅覆盖能按任务ID匹配到的记录，重复执行不会产生重复数据。确定继续？',
+      '账单回填',
+      { type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+  backfilling.value = true;
+  try {
+    const timeStop = Math.floor(Date.now() / 1000);
+    const data = await requestClient.post<BackfillResult>(
+      '/system/video-cloud-config/wuhenai-billings-backfill',
+      { time_start: timeStop - 90 * 86400, time_stop: timeStop },
+      { timeout: 180_000 },
+    );
+    ElMessage.success(
+      `回填完成：账单 ${data.billing_rows} 条，命中待补 ${data.consume_rows} 条；` +
+        `去字幕更新 ${data.video_subtitle_tasks} 条，去水印更新 ${data.video_watermark_tasks} 条` +
+        (data.truncated ? '。账单超过 1000 页，仅回填前 1000 页，可缩小时间范围后重试' : ''),
+    );
+    void loadBilling(billingPage.value);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '账单回填失败');
+  } finally {
+    backfilling.value = false;
+  }
 }
 // 每条命令单独一块、单独一个复制按钮。cd 这类路径提示放在文字说明里，不进命令块。
 const NODE_PROJECT_HINT = '含 .env 和 .venv 的工作节点项目目录';
@@ -628,6 +669,9 @@ onDeactivated(() => {
           @click="loadBilling(billingPage + 1)"
         >
           下一页
+        </ElButton>
+        <ElButton type="primary" :loading="backfilling" @click="backfillBilling">
+          回填到任务
         </ElButton>
         <ElButton @click="billingOpen = false">关闭</ElButton>
       </template>

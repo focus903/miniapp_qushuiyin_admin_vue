@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 
@@ -34,6 +35,7 @@ interface ListResult {
   total: number;
 }
 
+const route = useRoute();
 const rows = ref<TtsRecord[]>([]);
 const total = ref(0);
 const page = ref(1);
@@ -96,7 +98,19 @@ function reset() {
   void search();
 }
 
+/** 从用户列表「功能统计」跳转过来时，URL 的 openid/时间范围优先。 */
+function applyStatsRouteQuery() {
+  if (typeof route.query.openid === 'string')
+    openid.value = route.query.openid;
+  const start = Number(route.query.start);
+  const end = Number(route.query.end);
+  if (Number.isFinite(start) && Number.isFinite(end) && (start || end)) {
+    dates.value = [new Date(start * 1000), new Date(end * 1000)];
+  }
+}
+
 onMounted(() => {
+  applyStatsRouteQuery();
   void load();
 });
 </script>

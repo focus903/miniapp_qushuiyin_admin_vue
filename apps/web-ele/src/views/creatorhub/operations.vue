@@ -132,7 +132,8 @@ type FeatureStatKey =
   | 'transcript_upload'
   | 'watermark'
   | 'subtitle'
-  | 'image_repair';
+  | 'image_repair'
+  | 'tts';
 type FeatureStatRow = {
   key: FeatureStatKey;
   label: string;
@@ -149,6 +150,7 @@ const featureStatRows: FeatureStatRow[] = [
   { key: 'watermark', label: '上传视频去水印次数' },
   { key: 'subtitle', label: '上传视频去字幕次数' },
   { key: 'image_repair', label: '图片去水印次数' },
+  { key: 'tts', label: '配音次数' },
 ];
 function featureStatNumber(value: unknown): number {
   const parsed = Number(value);
@@ -347,6 +349,8 @@ function featureStatLocation(
         path: '/creatorhub/image-records',
         query: { openid, ...timeRange },
       };
+    case 'tts':
+      return { path: '/tts/records', query: { openid, ...timeRange } };
     default:
       return { path: '/parse-records', query: { openid, ...timeRange } };
   }
@@ -365,6 +369,8 @@ function featureStatPermission(item: FeatureStatRow): string {
       return 'subtitle';
     case 'image_repair':
       return 'image-records';
+    case 'tts':
+      return 'tts-records';
     default:
       return '';
   }
@@ -978,7 +984,6 @@ const columnMap: Record<string, string[]> = {
     'member_info',
     'feature_stats',
     'share_parse_count',
-    'reserved',
     'time_info',
   ],
   parses: [
@@ -1191,6 +1196,7 @@ const pointFeatureStatItems: Record<string, FeatureStatRow> = {
   remove_subtitle: featureStatRows[4],
   remove_subtitle_fullscreen: featureStatRows[4],
   image_repair: featureStatRows[5],
+  tts: featureStatRows[6],
 };
 function canPointFeatureLink(row: Row) {
   const item = pointFeatureStatItems[String(row.feature || '')];
@@ -1611,6 +1617,52 @@ async function load() {
 function search() {
   page.value = 1;
   void load();
+}
+
+// —— 无痕AI账单回填：去字幕/去水印列表顶部快捷入口 ——
+type BillingBackfillResult = {
+  billing_rows: number;
+  consume_rows: number;
+  truncated: boolean;
+  video_subtitle_tasks: number;
+  video_watermark_tasks: number;
+};
+const billingBackfillBusy = ref(false);
+const canBillingBackfill = computed(
+  () =>
+    ['subtitle', 'watermark'].includes(kind.value) &&
+    access.accessCodes.includes('app-config:update'),
+);
+async function backfillProviderBillings() {
+  if (billingBackfillBusy.value || !canBillingBackfill.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '将按无痕AI账单把最近 90 天的消耗回填到去字幕和去水印任务，补齐「无痕消耗/计费依据/回调进度」三列。仅覆盖能按任务ID匹配到的记录，重复执行不会产生重复数据。确定继续？',
+      '账单回填',
+      { type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+  billingBackfillBusy.value = true;
+  try {
+    const timeStop = Math.floor(Date.now() / 1000);
+    const data = await requestClient.post<BillingBackfillResult>(
+      '/system/video-cloud-config/wuhenai-billings-backfill',
+      { time_start: timeStop - 90 * 86400, time_stop: timeStop },
+      { timeout: 180_000 },
+    );
+    ElMessage.success(
+      `回填完成：命中待补 ${data.consume_rows} 条；去字幕更新 ${data.video_subtitle_tasks} 条，` +
+        `去水印更新 ${data.video_watermark_tasks} 条` +
+        (data.truncated ? '。账单超过 1000 页，仅回填前 1000 页，可缩小时间范围后重试' : ''),
+    );
+    void load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '账单回填失败');
+  } finally {
+    billingBackfillBusy.value = false;
+  }
 }
 
 // —— 充值订单：物理删除（仅待支付/已关闭）——
@@ -2393,6 +2445,26 @@ async function toggleResultAdTarget(row: Row, enabled: boolean) {
     resultAdSaving.value = '';
   }
 }
+const signinAdSaving = ref('');
+async function toggleSigninAdRequired(row: Row, enabled: boolean) {
+  const openid = String(row.openid || '');
+  if (!openid || signinAdSaving.value === openid) return;
+  signinAdSaving.value = openid;
+  try {
+    await requestClient.put(
+      `/users/${encodeURIComponent(openid)}/signin-ad-required`,
+      { enabled },
+    );
+    row.signin_ad_required = enabled ? 1 : 0;
+    ElMessage.success(enabled ? '已开启签到需看广告' : '已关闭签到需看广告');
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : '操作失败，请刷新核对',
+    );
+  } finally {
+    signinAdSaving.value = '';
+  }
+}
 function openEdit(row: Row) {
   if (editAvatarPreview.value) URL.revokeObjectURL(editAvatarPreview.value);
   editAvatarFile.value = null;
@@ -2859,6 +2931,14 @@ watch(
       />
       <ElButton :loading="busy" type="primary" @click="search">查询</ElButton>
       <ElButton :disabled="busy" @click="resetFilters">重置</ElButton>
+      <ElButton
+        v-if="canBillingBackfill"
+        :disabled="busy"
+        :loading="billingBackfillBusy"
+        @click="backfillProviderBillings"
+      >
+        账单回填
+      </ElButton>
 
       <ElButton
         v-if="canDeleteMedia"
@@ -3249,6 +3329,23 @@ watch(
                 <span class="user-info-label">积分余额：</span><span class="user-stat user-stat-balance">{{
                   s.row.balance ?? 0
                 }}</span>
+                <ElTooltip placement="top" :disabled="!(Number(s.row.reserved) > 0)">
+                  <template #content>
+                    <div style="max-width: 320px; line-height: 1.7">
+                      <div>处理中任务预占的积分：完成任务后扣除，失败或取消后释放。冻结部分不计入可用积分，超过阈值仍未结算的残留由定时任务自动释放。</div>
+                      <div v-for="item in s.row.reserved_items || []" :key="item.business_id || item.feature">
+                        {{ item.label }} {{ item.points }} 分 · {{ item.frozen_for }}
+                      </div>
+                      <div v-if="!(s.row.reserved_items || []).length">
+                        处理中任务预占 {{ s.row.reserved }} 分
+                      </div>
+                    </div>
+                  </template>
+                  <span
+                    class="user-stat-label"
+                    :class="{ 'cursor-help': Number(s.row.reserved) > 0 }"
+                  >（冻结 {{ Number(s.row.reserved || 0) }}）</span>
+                </ElTooltip>
               </div>
               <div>
                 <span class="user-info-label">开发者账号：</span><ElSwitch
@@ -3383,6 +3480,16 @@ watch(
                   active-text="开"
                   inactive-text="关"
                   @change="(val) => toggleResultAdTarget(s.row, Boolean(val))"
+                />
+              </div>
+              <div v-if="kind === 'users' && access.accessCodes.includes('users:update')">
+                <span class="user-info-label">签到需看广告：</span><ElSwitch
+                  :model-value="Boolean(s.row.signin_ad_required)"
+                  :loading="signinAdSaving === String(s.row.openid)"
+                  inline-prompt
+                  active-text="开"
+                  inactive-text="关"
+                  @change="(val) => toggleSigninAdRequired(s.row, Boolean(val))"
                 />
               </div>
               <div>
