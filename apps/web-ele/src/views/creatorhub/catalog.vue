@@ -217,6 +217,25 @@ async function purgeIds(ids:string[]){
  finally{ids.forEach(id=>purgingUploads.value.delete(id));}
 }
 function purgeSelected(){void purgeIds(selectedUploads.value.map(row=>String(row.id)));}
+const downloadingUploads=ref(new Set<string>());
+async function downloadUpload(row:Row){
+ const id=String(row.id);
+ if(downloadingUploads.value.has(id))return;
+ downloadingUploads.value.add(id);
+ try{
+  const blob=await requestClient.get<Blob>(`/catalog/uploads/download/${encodeURIComponent(id)}`,{responseType:'blob',responseReturn:'body',timeout:300_000});
+  if(!(blob instanceof Blob)||blob.size===0)throw new Error('下载失败，返回内容为空');
+  const ct=(blob.type||'').toLowerCase();
+  if(ct.includes('application/json')){
+   let msg='下载失败';try{const data=JSON.parse(await blob.text());msg=String(data?.detail?.msg||data?.msg||data?.error||msg);}catch{}
+   throw new Error(msg);
+  }
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');link.href=url;link.download=String(row.object_key||'').split('/').pop()||'download';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),30_000);
+ }catch(e){ElMessage.error(e instanceof Error?e.message:'下载失败，请稍后重试');}
+ finally{downloadingUploads.value.delete(id);}
+}
 function purgeOne(row:Row){void purgeIds([String(row.id)]);}
 function pagesNeedReset(count:number){return rows.value.length<=count&&page.value>1;}
 async function playSample(row:Row){const id=key(row);previewing.value.add(id);try{const result=await requestClient.get<{audioUrl:string}>(`/catalog/samples/${encodeURIComponent(id)}/play`);if(resource.value==='samples')audioUrl.value=result.audioUrl;}finally{previewing.value.delete(id);}}
@@ -252,8 +271,13 @@ watch(resource,()=>{page.value=1;keyword.value='';enabled.value=undefined;provid
      <CopyValue v-else-if="resource==='buckets'&&column==='upload_url'" :value="row.upload_endpoint||row.upload_url" :label="'复制'+labels[column]"><span>{{ row.upload_endpoint||row.upload_url||'—' }}<small class="upload-source">{{ uploadSourceLabel(row.upload_endpoint_source) }}</small></span></CopyValue>
      <CopyValue v-else-if="['audio_url','object_key','object_url','domain','upload_url'].includes(column)" :value="row[column]" :label="'复制'+labels[column]" /><span v-else style="white-space:pre-wrap;overflow-wrap:anywhere">{{ display(row,column) }}</span>
     </template></ElTableColumn>
-    <ElTableColumn label="操作" :width="resource==='uploads'?160:resource==='buckets'?130:250" fixed="right"><template #default="{row}">
+    <ElTableColumn label="操作" :width="resource==='uploads'?210:resource==='buckets'?130:250" fixed="right"><template #default="{row}">
      <CopyValue v-if="resource==='uploads'" :value="row.object_url || row.object_key" :label="row.object_url ? '复制链接' : '复制文件路径'" icon-only />
+     <ElTooltip v-if="resource==='uploads'&&row.object_key" content="下载文件到本地" placement="top">
+      <ElButton link :loading="downloadingUploads.has(String(row.id))" :aria-label="`下载 ${row.id}`" @click="downloadUpload(row)">
+       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>
+      </ElButton>
+     </ElTooltip>
      <ElButton v-if="resource==='samples'" link :loading="previewing.has(key(row))" @click="playSample(row)">试听</ElButton>
      <ElTooltip v-if="resource==='uploads'&&access.accessCodes.includes('storage-uploads:delete')" content="永久删除（含云端文件）" placement="top">
       <ElButton link type="danger" :loading="purgingUploads.has(String(row.id))" :aria-label="`永久删除 ${row.id}`" @click="purgeOne(row)">

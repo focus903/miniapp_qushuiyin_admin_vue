@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import type { TableInstance } from 'element-plus';
+
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
+import { useAccessStore } from '@vben/stores';
 
 import {
   ElAlert,
@@ -10,6 +13,8 @@ import {
   ElCard,
   ElDatePicker,
   ElInput,
+  ElMessage,
+  ElMessageBox,
   ElOption,
   ElPagination,
   ElSelect,
@@ -36,6 +41,13 @@ interface ListResult {
 }
 
 const route = useRoute();
+const access = useAccessStore();
+const canDelete = computed(() =>
+  access.accessCodes.includes('tts-records:delete'),
+);
+const table = ref<TableInstance>();
+const checkedIds = ref<string[]>([]);
+const deleting = ref(false);
 const rows = ref<TtsRecord[]>([]);
 const total = ref(0);
 const page = ref(1);
@@ -49,6 +61,62 @@ const error = ref('');
 
 const formattedTime = (value: number) =>
   value ? new Date(value * 1000).toLocaleString() : '—';
+
+function clearSelection() {
+  checkedIds.value = [];
+  table.value?.clearSelection();
+}
+
+function selectionChanged(entries: TtsRecord[]) {
+  checkedIds.value = entries.map((entry) => entry.id);
+}
+
+const canSelect = () => !busy.value && !deleting.value;
+
+watch([page, pageSize, openid, development, keyword, dates], clearSelection, {
+  deep: true,
+  flush: 'sync',
+});
+
+async function deleteRecords(values: string[]) {
+  if (!canDelete.value || deleting.value || busy.value) return;
+  const ids = [...new Set(values)];
+  if (ids.length === 0) return;
+  deleting.value = true;
+  try {
+    try {
+      await ElMessageBox.confirm(
+        `确定删除选中的 ${ids.length} 条配音记录？关联的云端音频会一并删除，删除后无法恢复。`,
+        '删除配音记录',
+        {
+          type: 'warning',
+          confirmButtonText: '确认删除',
+          cancelButtonText: '取消',
+        },
+      );
+    } catch {
+      return;
+    }
+    const result =
+      ids.length === 1
+        ? await requestClient.delete<{ deleted: number }>(
+            `/tts-records/${encodeURIComponent(ids[0])}`,
+          )
+        : await requestClient.post<{ deleted: number }>('/tts-records/delete', {
+            ids,
+            confirm: true,
+          });
+    clearSelection();
+    ElMessage.success(`已删除 ${result.deleted} 条配音记录`);
+    await load();
+  } catch (caughtError) {
+    ElMessage.error(
+      caughtError instanceof Error ? caughtError.message : '删除失败，请稍后重试',
+    );
+  } finally {
+    deleting.value = false;
+  }
+}
 
 function queryParams(): Record<string, number | string | undefined> {
   return {
@@ -164,12 +232,31 @@ onMounted(() => {
         :closable="false"
         class="mb-4"
       />
+      <div v-if="canDelete" class="delete-toolbar">
+        <ElButton
+          type="danger"
+          :disabled="busy || deleting || !checkedIds.length"
+          :loading="deleting"
+          @click="deleteRecords(checkedIds)"
+        >
+          批量删除
+        </ElButton>
+        <span>已选择 {{ checkedIds.length }} 条</span>
+      </div>
       <ElTable
+        ref="table"
         v-loading="busy"
         :data="rows"
         row-key="id"
         empty-text="暂无符合条件的配音记录"
+        @selection-change="selectionChanged"
       >
+        <ElTableColumn
+          v-if="canDelete"
+          type="selection"
+          width="48"
+          :selectable="canSelect"
+        />
         <ElTableColumn label="生成时间" width="180">
           <template #default="{ row }">
             {{ formattedTime(row.created) }}
@@ -192,15 +279,34 @@ onMounted(() => {
         <ElTableColumn label="字数" width="80">
           <template #default="{ row }">{{ row.text_count }}</template>
         </ElTableColumn>
-        <ElTableColumn label="音频" width="90" fixed="right">
+        <ElTableColumn label="音频" width="160" fixed="right">
           <template #default="{ row }">
-            <audio
-              v-if="row.audioUrl"
-              :src="row.audioUrl"
-              controls
-              preload="none"
-            ></audio>
+            <div v-if="row.audioUrl" class="audio-cell">
+              <audio :src="row.audioUrl" controls preload="none"></audio>
+              <CopyValue
+                :value="row.audioUrl"
+                label="复制音频链接"
+                icon-only
+              />
+            </div>
             <span v-else>—</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="canDelete"
+          label="操作"
+          width="80"
+          fixed="right"
+        >
+          <template #default="{ row }">
+            <ElButton
+              link
+              type="danger"
+              :disabled="busy || deleting"
+              @click="deleteRecords([row.id])"
+            >
+              删除
+            </ElButton>
           </template>
         </ElTableColumn>
       </ElTable>
@@ -219,6 +325,25 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.delete-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+
+.audio-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.audio-cell audio {
+  width: 100px;
+}
+
 .filters {
   display: flex;
   flex-wrap: wrap;

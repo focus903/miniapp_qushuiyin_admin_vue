@@ -1056,7 +1056,7 @@ const columnMap: Record<string, string[]> = {
     'point_change',
     'balance_after',
     'status',
-    'created',
+    'updated',
   ],
   memberships: ['openid', 'nickname', 'plan_code', 'starts', 'expires'],
   orders: [
@@ -1136,7 +1136,9 @@ const taskColumnWidths: Record<string, number> = {
   created: 140,
 };
 function columnLabel(key: string): string {
-  return task.value && key === 'id' ? '任务ID' : labels[key] || key;
+  if (task.value && key === 'id') return '任务ID';
+  if (kind.value === 'points' && key === 'updated') return '结算时间';
+  return labels[key] || key;
 }
 const orderColumnWidths: Record<string, number> = {
   openid: 160,
@@ -4054,12 +4056,12 @@ watch(
               'balance_before',
               'point_change',
               'balance_after',
-              'created',
+              'updated',
             ]"
             :key="field"
-            :label="field === 'source_label' ? '积分来源／用途' : labels[field]"
+            :label="field === 'updated' ? '结算时间' : field === 'source_label' ? '积分来源／用途' : labels[field]"
             :min-width="
-              field === 'created'
+              field === 'updated'
                 ? 180
                 : field === 'source_label'
                   ? 180
