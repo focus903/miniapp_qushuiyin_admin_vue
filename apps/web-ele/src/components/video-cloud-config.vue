@@ -23,6 +23,7 @@ import {
   ElRadio,
   ElRadioGroup,
   ElSelect,
+  ElSwitch,
   ElTable,
   ElTableColumn,
   ElTag,
@@ -57,6 +58,7 @@ type Form = {
   check_task_id: string;
   wuhenai_model: string;
   wuhenai_method: string;
+  wuhenai_notify_log_enabled: boolean;
 };
 type Profile = Form & { configured: boolean; endpoint: string };
 type LocalValues = {
@@ -146,6 +148,7 @@ function defaults(provider: Provider): Form {
     check_task_id: '',
     wuhenai_model: 'video_removal_std',
     wuhenai_method: 'auto',
+    wuhenai_notify_log_enabled: true,
   };
 }
 const form = reactive<Form>(defaults('tencent_mps'));
@@ -395,6 +398,7 @@ function payload() {
       api_key: form.api_key,
       wuhenai_model: form.wuhenai_model,
       wuhenai_method: form.wuhenai_method,
+      wuhenai_notify_log_enabled: form.wuhenai_notify_log_enabled,
     };
   return {
     ...common,
@@ -1013,6 +1017,12 @@ onDeactivated(() => {
             </ElSelect>
           </ElFormItem>
         </div>
+        <ElFormItem label="记录回调日志">
+          <ElSwitch v-model="form.wuhenai_notify_log_enabled" />
+          <p class="help">
+            开启后把无痕AI每次回调（含账单、进度及验签失败）记录到后台「错误日志」，便于排查回调是否到达；关闭后不再记录，避免日志过多。默认开启。
+          </p>
+        </ElFormItem>
         <p class="help">
           去水印与去字幕共用此接口。用户框选区域时按局部处理，未框选时全屏处理。
           结果由无痕AI回传主站，需在基础配置中填写小程序接口地址（公网可访问）。保存本配置时会自动向无痕AI注册任务回调，用于记录本次消耗积分和进度；已保存过的配置请再点一次保存。
