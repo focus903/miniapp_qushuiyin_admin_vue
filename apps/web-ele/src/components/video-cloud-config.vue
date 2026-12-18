@@ -152,6 +152,32 @@ function defaults(provider: Provider): Form {
   };
 }
 const form = reactive<Form>(defaults('tencent_mps'));
+// API Key 明文显示：仅在用户点击「显示」时临时拉取，不写入 form、不参与提交。
+const apiKeyVisible = ref(false);
+const apiKeyRevealed = ref('');
+const apiKeyRevealLoading = ref(false);
+async function toggleApiKeyVisible() {
+  if (apiKeyVisible.value) {
+    apiKeyVisible.value = false;
+    apiKeyRevealed.value = '';
+    return;
+  }
+  if (apiKeyRevealLoading.value) return;
+  apiKeyRevealLoading.value = true;
+  try {
+    const data = await requestClient.get<{ api_key: string }>(
+      '/system/video-cloud-config/reveal-api-key',
+      { params: { provider: form.provider } },
+    );
+    apiKeyRevealed.value = data?.api_key || '';
+    apiKeyVisible.value = true;
+    if (!apiKeyRevealed.value) ElMessage.warning('未找到已保存的 API Key，请重新输入。');
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取 API Key 失败');
+  } finally {
+    apiKeyRevealLoading.value = false;
+  }
+}
 const localValues = reactive<LocalValues>({
   videoSubtitleEngine: 'lama',
   videoWatermarkEngine: 'lama',
@@ -409,6 +435,8 @@ function payload() {
 }
 function apply(value: Status) {
   status.value = value;
+  apiKeyVisible.value = false;
+  apiKeyRevealed.value = '';
   Object.assign(localValues, value.local_values || {});
   for (const provider of providers) {
     drafts[provider.key] = {
@@ -428,6 +456,8 @@ function apply(value: Status) {
 }
 function selectProvider(provider: Provider) {
   if (busy.value || provider === form.provider) return;
+  apiKeyVisible.value = false;
+  apiKeyRevealed.value = '';
   drafts[form.provider] = { ...form };
   const shared = {
     mode: form.mode,
@@ -978,13 +1008,25 @@ onDeactivated(() => {
         />
         <ElFormItem label="API Key">
           <ElInput
-            v-model="form.api_key"
-            :type="form.api_key === '************' ? 'text' : 'password'"
-            :show-password="form.api_key !== '************'"
+            :model-value="apiKeyVisible ? apiKeyRevealed : form.api_key"
+            :type="apiKeyVisible ? 'text' : (form.api_key === '************' ? 'text' : 'password')"
+            :show-password="!apiKeyVisible && form.api_key !== '************'"
+            :readonly="apiKeyVisible"
             autocomplete="new-password"
             placeholder="无痕AI API Key"
             maxlength="2048"
+            @update:model-value="(value) => { if (!apiKeyVisible) form.api_key = String(value); }"
           />
+          <ElButton
+            link
+            type="primary"
+            :loading="apiKeyRevealLoading"
+            :disabled="busy"
+            class="api-key-toggle"
+            @click="toggleApiKeyVisible"
+          >
+            {{ apiKeyVisible ? '隐藏 API Key' : '显示 API Key' }}
+          </ElButton>
           <p class="help">
             在
             <a
@@ -993,7 +1035,7 @@ onDeactivated(() => {
               rel="noopener noreferrer"
               >无痕AI 管理工作台</a
             >
-            创建并复制 API Key。
+            创建并复制 API Key。点击「显示」可临时查看已保存的 Key。
           </p>
         </ElFormItem>
         <div class="fields">
@@ -1212,6 +1254,12 @@ onDeactivated(() => {
 
 .help a {
   color: var(--el-color-primary);
+}
+
+.api-key-toggle {
+  align-self: flex-start;
+  padding: 4px 0;
+  height: auto;
 }
 
 .fields {

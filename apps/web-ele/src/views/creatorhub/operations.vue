@@ -1029,7 +1029,6 @@ const columnMap: Record<string, string[]> = {
     'provider_progress',
     'progress',
     'error',
-    'created',
   ],
   watermark: [
     'id',
@@ -1046,7 +1045,6 @@ const columnMap: Record<string, string[]> = {
     'provider_progress',
     'progress',
     'error',
-    'created',
   ],
   points: [
     'openid',
@@ -3271,6 +3269,7 @@ watch(
               'time_info',
               'share_parse_count',
               'feature_stats',
+              'id',
             ].includes(key)
           "
         >
@@ -3777,7 +3776,13 @@ watch(
               :style="platformTagStyle(s.row.platform)"
             >
               {{ show(key, s.row[key], s.row) }}
-</ElTag><CopyValue
+</ElTag><div
+              v-else-if="task && key === 'id'"
+              class="task-id-with-created"
+            >
+              <span class="task-id-value">{{ show('id', s.row.id, s.row) }}</span>
+              <span class="task-created-value">{{ show('created', s.row.created, s.row) }}</span>
+            </div><CopyValue
               v-else-if="key === 'openid'"
               :value="s.row.openid"
               label="复制用户 OpenId"
@@ -5390,6 +5395,21 @@ watch(
 
 .point-balance {
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-id-with-created {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.4;
+}
+.task-id-value {
+  font-variant-numeric: tabular-nums;
+}
+.task-created-value {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
   font-variant-numeric: tabular-nums;
 }
 

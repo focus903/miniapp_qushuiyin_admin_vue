@@ -7,6 +7,7 @@ import { useRoute } from 'vue-router';
 
 import { usePersistedTab } from '#/utils/persisted-tab';
 import { Page } from '@vben/common-ui';
+import { useAppConfig } from '@vben/hooks';
 import { useAccessStore } from '@vben/stores';
 import { ElAlert, ElButton, ElCard, ElDialog, ElForm, ElFormItem, ElInput, ElInputNumber, ElMessage, ElMessageBox, ElOption, ElPagination, ElSelect, ElSwitch, ElTable, ElTableColumn, ElTabs, ElTabPane, ElTooltip } from 'element-plus';
 import { requestClient } from '#/api/request';
@@ -15,6 +16,7 @@ type Result = { items: Row[]; total: number };
 const categoryDrawer=ref(false);const activeCategory=ref<{id:number;name:string}>();
 function openCategory(row:Row){activeCategory.value={id:Number(row.id),name:String(row.name)};categoryDrawer.value=true;}
 const route=useRoute(); const access=useAccessStore();
+const {apiURL}=useAppConfig(import.meta.env,import.meta.env.PROD);
 const resource=computed(()=>String(route.meta.resource || 'providers'));
 const storage=computed(()=>['buckets','uploads'].includes(resource.value));
 const canEdit=computed(()=>access.accessCodes.includes(`${storage.value?'storage':'tts'}-${resource.value}:update`));
@@ -216,25 +218,34 @@ async function purgeIds(ids:string[]){
  }catch(e){ElMessage.error(e instanceof Error?e.message:'永久删除失败，请检查存储桶配置后重试');}
  finally{ids.forEach(id=>purgingUploads.value.delete(id));}
 }
+function downloadBatch(){
+ const ids=selectedUploads.value.map(row=>String(row.id));
+ if(!ids.length)return;
+ const token=access.accessToken;
+ if(!token){ElMessage.error('登录状态已失效，请重新登录后再下载');return;}
+ // 逐个触发原生下载：每项经后端 302 直连云存储。用短间隔错开，避免浏览器把瞬时多个下载当作批量拦截。
+ ids.forEach((id,index)=>{
+  setTimeout(()=>{
+   const href=`${apiURL}/catalog/uploads/download/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}`;
+   const link=document.createElement('a');link.href=href;link.rel='noopener';document.body.appendChild(link);link.click();link.remove();
+  },index*180);
+ });
+ ElMessage.success(`已开始下载 ${ids.length} 个文件`);
+}
 function purgeSelected(){void purgeIds(selectedUploads.value.map(row=>String(row.id)));}
 const downloadingUploads=ref(new Set<string>());
-async function downloadUpload(row:Row){
+function downloadUpload(row:Row){
  const id=String(row.id);
  if(downloadingUploads.value.has(id))return;
+ // 用原生链接触发下载：后端 302 到云存储签名地址，浏览器直连流式下载，不经后端中转、不整包读入内存。
+ // 原生导航无法携带 Authorization 头，故登录 token 以 query 参数传递（后端 download 端点已放行该参数）。
+ const token=access.accessToken;
+ if(!token){ElMessage.error('登录状态已失效，请重新登录后再下载');return;}
+ const href=`${apiURL}/catalog/uploads/download/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}`;
+ const link=document.createElement('a');link.href=href;link.rel='noopener';document.body.appendChild(link);link.click();link.remove();
+ // 原生下载无完成回调，给一个短反馈后即释放按钮。
  downloadingUploads.value.add(id);
- try{
-  const blob=await requestClient.get<Blob>(`/catalog/uploads/download/${encodeURIComponent(id)}`,{responseType:'blob',responseReturn:'body',timeout:300_000});
-  if(!(blob instanceof Blob)||blob.size===0)throw new Error('下载失败，返回内容为空');
-  const ct=(blob.type||'').toLowerCase();
-  if(ct.includes('application/json')){
-   let msg='下载失败';try{const data=JSON.parse(await blob.text());msg=String(data?.detail?.msg||data?.msg||data?.error||msg);}catch{}
-   throw new Error(msg);
-  }
-  const url=URL.createObjectURL(blob);
-  const link=document.createElement('a');link.href=url;link.download=String(row.object_key||'').split('/').pop()||'download';link.click();
-  setTimeout(()=>URL.revokeObjectURL(url),30_000);
- }catch(e){ElMessage.error(e instanceof Error?e.message:'下载失败，请稍后重试');}
- finally{downloadingUploads.value.delete(id);}
+ setTimeout(()=>downloadingUploads.value.delete(id),1200);
 }
 function purgeOne(row:Row){void purgeIds([String(row.id)]);}
 function pagesNeedReset(count:number){return rows.value.length<=count&&page.value>1;}
@@ -259,7 +270,7 @@ watch(resource,()=>{page.value=1;keyword.value='';enabled.value=undefined;provid
     <ElSelect v-if="resource==='relations'" v-model="categoryId" placeholder="全部分类" clearable filterable style="width:170px"><ElOption v-for="c in categories" :key="c.id" :label="c.name" :value="c.id"/></ElSelect>
     <ElSelect v-if="resource==='uploads'" v-model="status" placeholder="全部结果" clearable style="width:150px"><ElOption label="成功" value="success"/><ElOption label="待上传" value="pending"/><ElOption label="已回退本地" value="fallback"/><ElOption label="失败" value="failed"/></ElSelect>
     <ElSelect v-if="resource==='uploads'" v-model="feature" placeholder="全部功能" clearable filterable style="width:180px"><ElOption v-for="item in uploadFeatures" :key="item.value" :label="item.label" :value="item.value"/></ElSelect>
-    <ElButton :loading="busy" @click="search">查询</ElButton><ElButton v-if="resource==='uploads'&&access.accessCodes.includes('storage-uploads:delete')" type="danger" :disabled="!selectedUploads.length" :loading="selectedUploads.some(row=>purgingUploads.has(String(row.id)))" @click="purgeSelected">永久删除所选（含云端文件）</ElButton><ElButton v-if="resource==='uploads'&&access.accessCodes.includes('storage-uploads:delete')" type="danger" plain :loading="clearingUploads" @click="clearMissingUploads">一键清除无效文件</ElButton><ElButton v-if="canEdit&&!readonly" type="primary" @click="edit()">新增</ElButton><ElButton v-if="resource==='buckets'" @click="guideTab='cloud';uploadGuideOpen=true">云存储上传说明</ElButton><ElButton v-if="resource==='buckets'" @click="guideTab='local';uploadGuideOpen=true">本地文件存放说明</ElButton>
+    <ElButton :loading="busy" @click="search">查询</ElButton><ElTooltip v-if="resource==='uploads'" content="逐个下载勾选的文件（浏览器可能提示允许多个下载）"><ElButton :disabled="!selectedUploads.length" @click="downloadBatch">批量下载所选</ElButton></ElTooltip><ElButton v-if="resource==='uploads'&&access.accessCodes.includes('storage-uploads:delete')" type="danger" :disabled="!selectedUploads.length" :loading="selectedUploads.some(row=>purgingUploads.has(String(row.id)))" @click="purgeSelected">永久删除所选（含云端文件）</ElButton><ElButton v-if="resource==='uploads'&&access.accessCodes.includes('storage-uploads:delete')" type="danger" plain :loading="clearingUploads" @click="clearMissingUploads">一键清除无效文件</ElButton><ElButton v-if="canEdit&&!readonly" type="primary" @click="edit()">新增</ElButton><ElButton v-if="resource==='buckets'" @click="guideTab='cloud';uploadGuideOpen=true">云存储上传说明</ElButton><ElButton v-if="resource==='buckets'" @click="guideTab='local';uploadGuideOpen=true">本地文件存放说明</ElButton>
    </div>
    <audio v-if="audioUrl" :key="audioUrl" :src="audioUrl" controls autoplay @error="ElMessage.error('音频加载失败，请检查文件或存储桶访问状态')" class="mb-4" />
    <ElTable ref="tableRef" v-loading="busy" :data="rows" empty-text="暂无记录" @selection-change="onSelectionChange"><ElTableColumn v-if="resource==='uploads'" type="selection" width="48" fixed="left" /><ElTableColumn v-if="resource==='uploads'" label="ID" width="160" fixed="left"><template #default="{row}"><span class="upload-id" :title="String(row.id)">{{ String(row.id||'').slice(0,8) }}…</span><CopyValue :value="row.id" label="复制记录ID" icon-only /></template></ElTableColumn><ElTableColumn v-if="resource==='uploads'" label="功能" width="110"><template #default="{row}"><span>{{featureOf(row)}}</span></template></ElTableColumn><ElTableColumn v-if="resource==='uploads'" label="预览" width="90"><template #default="{row}"><MediaFilePreview v-if="['image','video','audio'].includes(row.media_type)" :file="row" compact /><ElButton v-else-if="/\.(md|txt)$/i.test(String(row.object_key||''))" link type="primary" :disabled="!row.object_url" @click="openDocument(row)">查看文档</ElButton><span v-else>—</span></template></ElTableColumn>
